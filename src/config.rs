@@ -29,10 +29,10 @@ pub struct ConfigIds {
     low_health_pct: ConfigId,
     gamepad_peek: ConfigId,
     /// Same order as [`bools`].
-    toggles: [ConfigId; 10],
+    toggles: [ConfigId; 11],
 }
 
-fn bools(c: &mut ConfigSnapshot) -> [&mut bool; 10] {
+fn bools(c: &mut ConfigSnapshot) -> [&mut bool; 11] {
     [
         &mut c.hide_minimap,
         &mut c.hide_hud,
@@ -44,10 +44,11 @@ fn bools(c: &mut ConfigSnapshot) -> [&mut bool; 10] {
         &mut c.reveal_money,
         &mut c.mode_toast,
         &mut c.keep_subtitles,
+        &mut c.minimap_peek_only,
     ]
 }
 
-const TOGGLES: [(&str, &str, &str); 10] = [
+const TOGGLES: [(&str, &str, &str); 11] = [
     (
         "hide_minimap",
         "Hide minimap",
@@ -97,6 +98,12 @@ const TOGGLES: [(&str, &str, &str); 10] = [
         "keep_subtitles",
         "Keep subtitles visible",
         "Keeps the HUD movie visible while dialogue/subtitles are active.",
+    ),
+    (
+        "minimap_peek_only",
+        "Peek-only minimap",
+        "Never auto-reveal the minimap (driving, combat, damage, wanted) — only show it on Peek \
+         or Always On.",
     ),
 ];
 
@@ -181,7 +188,7 @@ pub fn register(host: Host, requests: &Requests) -> Result<ConfigIds, String> {
         .ok_or_else(|| fail("gamepad_peek"))?;
 
     let mut defaults = d;
-    let mut toggles: [ConfigId; 10] = Default::default();
+    let mut toggles: [ConfigId; 11] = Default::default();
     for ((id, (key, label, description)), value) in
         toggles.iter_mut().zip(TOGGLES).zip(bools(&mut defaults))
     {

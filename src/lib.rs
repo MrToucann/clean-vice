@@ -133,7 +133,9 @@ impl NativeMod for CleanViceMod {
         rt.last_config = Some(cfg);
 
         let visibility = rt.engine.update(dt, &cfg, &game);
-        export::set_hud_hidden(!visibility.show_hud);
+        // Companion mods must not follow a hide that never happens.
+        export::set_hud_hidden(rt.hooks.active() && !visibility.show_hud);
+        rt.hooks.log_discovered(host);
         let press = rt.pulse.update(dt, rt.engine.reveal);
         rt.natives.apply(host, &rt.hooks, visibility, press);
 

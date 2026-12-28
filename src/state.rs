@@ -3,6 +3,8 @@
 use pengvin_mod::input::{PAD_DPAD_DOWN, PAD_VIEW};
 
 pub const TAP_SECS: f64 = 0.35;
+/// Longest release-to-release gap that still counts as a double-tap.
+pub const DOUBLE_TAP_SECS: f64 = 0.50;
 pub const TOAST_SECS: f64 = 1.5;
 const TOAST_FADE_SECS: f64 = 0.6;
 /// Bridges the gap between dialogue lines so the HUD movie does not flicker.
@@ -111,6 +113,8 @@ pub struct ConfigSnapshot {
     pub mode_toast: bool,
     /// Keep the `hud` movie drawn while dialogue plays. Not part of any preset.
     pub keep_subtitles: bool,
+    /// Only Peek, Always On and the safety yield show the minimap. Not part of any preset.
+    pub minimap_peek_only: bool,
 }
 
 impl Default for ConfigSnapshot {
@@ -132,6 +136,7 @@ impl Default for ConfigSnapshot {
             gamepad_peek: GamepadPeek::DpadDown,
             mode_toast: true,
             keep_subtitles: true,
+            minimap_peek_only: false,
         }
     }
 }
@@ -148,6 +153,7 @@ impl ConfigSnapshot {
             gamepad_peek: self.gamepad_peek,
             mode_toast: self.mode_toast,
             keep_subtitles: self.keep_subtitles,
+            minimap_peek_only: self.minimap_peek_only,
             ..Self::default()
         };
         match preset {
@@ -176,6 +182,7 @@ impl ConfigSnapshot {
             gamepad_peek: now.gamepad_peek,
             mode_toast: now.mode_toast,
             keep_subtitles: now.keep_subtitles,
+            minimap_peek_only: now.minimap_peek_only,
             ..*last
         } != now;
         if managed_edit {
@@ -207,6 +214,44 @@ pub struct GameSnapshot {
     pub in_combat: bool,
     /// A scripted conversation is speaking, so subtitles may be on screen.
     pub subtitle_active: bool,
+    /// The player's ped handle; changes on a character switch.
+    pub ped: [u64; 2],
+}
+
+/// Rides out a single failed weapon read (ladder, ragdoll, entering a vehicle) so it does not
+/// look like two weapon changes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WeaponDebounce {
+    ped: [u64; 2],
+    last: (u32, i32),
+    misses: u8,
+}
+
+impl WeaponDebounce {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Takes this tick's `(hash, ammo)`, `None` when the read failed.
+    pub fn update(&mut self, ped: [u64; 2], read: Option<(u32, i32)>) -> (u32, i32) {
+        if ped != self.ped {
+            self.reset();
+            self.ped = ped;
+        }
+        match read {
+            Some(weapon) => {
+                self.last = weapon;
+                self.misses = 0;
+            }
+            None => {
+                self.misses = self.misses.saturating_add(1);
+                if self.misses >= 2 {
+                    self.last = (0, 0);
+                }
+            }
+        }
+        self.last
+    }
 }
 
 impl GameSnapshot {
@@ -322,7 +367,7 @@ pub struct HudEngine {
 impl HudEngine {
     /// Registers a Peek tap. Returns `true` for a double-tap (caller cycles the mode).
     pub fn peek_tap(&mut self, cfg: &ConfigSnapshot) -> bool {
-        if self.last_tap.is_some_and(|t| self.now - t <= TAP_SECS) {
+        if self.last_tap.is_some_and(|t| self.now - t <= DOUBLE_TAP_SECS) {
             self.last_tap = None;
             self.peek_remaining = 0.0;
             return true;
@@ -354,7 +399,11 @@ impl HudEngine {
             self.reveal = false;
             return HudVisibility::VANILLA;
         }
-        let prev = self.prev.replace(*game);
+        // A character switch is not damage, a weapon change or a payment.
+        let prev = self
+            .prev
+            .replace(*game)
+            .filter(|p| p.ped == game.ped || p.ped == [0, 0]);
         let peeking = self.peek_remaining > 0.0;
         self.peek_remaining = (self.peek_remaining - dt).max(0.0);
 
@@ -392,23 +441,28 @@ impl HudEngine {
     fn arm(&mut self, cfg: &ConfigSnapshot, game: &GameSnapshot, prev: Option<&GameSnapshot>) {
         let mut minimap = cfg.reveal_driving && game.in_vehicle;
         let mut hud = false;
+        // With the wanted reveal off, a police chase must not wake the minimap through the
+        // combat and damage it causes.
+        let chase_muted = game.wanted_level > 0 && !cfg.reveal_wanted;
         if cfg.reveal_combat && (game.aiming || game.shooting || game.in_combat) {
             hud = true;
-            minimap = true;
+            minimap |= !chase_muted;
         }
         let hurt = cfg.reveal_damage
             && (prev.is_some_and(|p| game.health < p.health)
                 || game.low_health(cfg.low_health_pct));
         if hurt || (cfg.reveal_wanted && game.wanted_level > 0) {
             hud = true;
-            minimap = true;
+            minimap |= !chase_muted;
         }
         if let Some(p) = prev {
             hud |= cfg.reveal_weapon && (p.weapon_hash != game.weapon_hash || p.ammo != game.ammo);
             hud |=
                 cfg.reveal_money && matches!((p.money, game.money), (Some(a), Some(b)) if a != b);
         }
-        if minimap {
+        if cfg.minimap_peek_only {
+            self.minimap_dwell = 0.0;
+        } else if minimap {
             self.minimap_dwell = cfg.dwell_secs;
         }
         if hud {
@@ -654,9 +708,113 @@ mod tests {
         assert_eq!(e.toast.alpha(), 0.0);
         // Slow taps do not cycle.
         assert!(!e.peek_tap(&c));
-        run(&mut e, &c, &idle(), 0.5);
+        run(&mut e, &c, &idle(), 0.7);
         assert!(!e.peek_tap(&c));
         assert_eq!(HudMode::AlwaysOff.next(), HudMode::Dynamic);
+    }
+
+    #[test]
+    fn double_tap_window_allows_a_400ms_gap() {
+        let c = ConfigSnapshot::default();
+        let mut e = HudEngine::default();
+        assert!(!e.peek_tap(&c));
+        run(&mut e, &c, &idle(), 0.4);
+        assert!(e.peek_tap(&c));
+    }
+
+    #[test]
+    fn muted_chase_does_not_wake_the_minimap() {
+        let c = ConfigSnapshot {
+            reveal_wanted: false,
+            ..Default::default()
+        };
+        let chased = GameSnapshot {
+            wanted_level: 2,
+            ..idle()
+        };
+        for game in [
+            GameSnapshot {
+                in_combat: true,
+                ..chased
+            },
+            GameSnapshot {
+                health: 150,
+                ..chased
+            },
+        ] {
+            assert_eq!(after(c, game), (false, true));
+        }
+    }
+
+    #[test]
+    fn peek_only_minimap() {
+        let c = ConfigSnapshot {
+            minimap_peek_only: true,
+            ..Default::default()
+        };
+        let busy = GameSnapshot {
+            in_vehicle: true,
+            in_combat: true,
+            health: 40,
+            wanted_level: 3,
+            ..idle()
+        };
+        assert_eq!(after(c, busy), (false, true));
+
+        let mut e = HudEngine::default();
+        e.peek_tap(&c);
+        assert_eq!(e.update(DT, &c, &busy), HudVisibility::VANILLA);
+        let on = ConfigSnapshot {
+            mode: HudMode::AlwaysOn,
+            ..c
+        };
+        assert_eq!(after(on, busy), (true, true));
+        let paused = GameSnapshot {
+            paused: true,
+            ..busy
+        };
+        assert_eq!(after(c, paused), (true, true));
+
+        // Turning it on drops a reveal already in progress.
+        let mut e = HudEngine::default();
+        assert!(e.update(DT, &ConfigSnapshot::default(), &busy).show_minimap);
+        assert!(!e.update(DT, &c, &busy).show_minimap);
+
+        let last = ConfigSnapshot::default();
+        assert_eq!(ConfigSnapshot::reconcile(&last, c), c);
+        assert!(c.with_preset(Preset::Cinema).minimap_peek_only);
+    }
+
+    #[test]
+    fn character_switch_does_not_pulse() {
+        let switched = GameSnapshot {
+            ped: [2, 2],
+            health: 150,
+            weapon_hash: 2,
+            money: Some(9),
+            ..idle()
+        };
+        let mut e = HudEngine::default();
+        let c = ConfigSnapshot::default();
+        e.update(
+            DT,
+            &c,
+            &GameSnapshot {
+                ped: [1, 1],
+                ..idle()
+            },
+        );
+        assert_eq!(flags(e.update(DT, &c, &switched)), (false, false));
+    }
+
+    #[test]
+    fn weapon_read_rides_out_one_miss() {
+        let mut w = WeaponDebounce::default();
+        assert_eq!(w.update([1, 1], Some((7, 30))), (7, 30));
+        assert_eq!(w.update([1, 1], None), (7, 30));
+        assert_eq!(w.update([1, 1], None), (0, 0));
+        assert_eq!(w.update([1, 1], Some((7, 30))), (7, 30));
+        assert_eq!(w.update([2, 2], None), (0, 0));
     }
 
     #[test]

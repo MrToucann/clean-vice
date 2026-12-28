@@ -7,6 +7,7 @@ explore, and come back when they matter.
 - **Context-aware reveal:** driving, aiming, combat, damage, wanted level, weapon and money changes.
 - **Presets:** Immersive, Tactical, Cinema, and Custom.
 - **Tap to peek:** bring everything back for a few seconds.
+- **Peek-only minimap:** optionally never auto-reveal the minimap; only Peek or Always On shows it.
 - **Mode toast:** a small label when you switch mode.
 - **Subtitles stay visible:** the HUD returns while story dialogue plays (**Keep subtitles
   visible**, on by default).
@@ -33,8 +34,15 @@ acts on it. Touchpad / View is normally the game's map button.
 | Cinema | hides | hides | 3.5 s | 35% | no weapon or money reveal |
 
 Also adjustable: mode, peek seconds, each reveal trigger, gamepad peek button, mode toast,
-subtitle protection, and reset to defaults. Editing a preset value selects **Custom**.
-Changing mode, peek button, mode toast or subtitle protection does not.
+subtitle protection, peek-only minimap, and reset to defaults. Editing a preset value selects **Custom**.
+Changing mode, peek button, mode toast, subtitle protection or peek-only minimap does not.
+
+**Reveal when wanted** off also stops police chases from waking the minimap through combat or
+damage (the HUD still reacts). **Reveal when driving** still shows it in vehicles.
+
+**Peek-only minimap** (off by default) ignores driving, combat, damage and wanted level for the
+minimap. Pause, cutscenes, death and loading still show the normal HUD. It has no effect when
+**Hide minimap** is off.
 
 **Keep subtitles visible** applies in Dynamic and Always Off. While a scripted conversation
 plays, and for 1.5 s after, the whole `hud` movie is drawn (meters and reticle too). The
@@ -62,7 +70,7 @@ cargo build --release   # target/release/libclean_vice.so
 - Hiding is per Scaleform movie: two detours on the UI draw list skip the `hud` and
   `minimap` movies, the same way the title skips an item with no view. If the detours
   cannot be installed, the game draws normally.
-- A 500 ms watchdog draws everything again if the script tick stalls.
+- A 2 s watchdog draws everything again if the script tick stalls.
 - Meters, reticle and subtitles share the `hud` movie, so they hide and show together.
   Prompts or objectives drawn in that movie go with them.
 - Dialogue is detected from the game's scripted conversations. Subtitles from any other

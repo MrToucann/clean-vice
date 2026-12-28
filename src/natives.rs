@@ -6,7 +6,7 @@ use pengvin_mod::hooks::Natives;
 use pengvin_mod::{Host, LogLevel};
 
 use crate::hooks::DrawHooks;
-use crate::state::{GameSnapshot, HudVisibility};
+use crate::state::{GameSnapshot, HudVisibility, WeaponDebounce};
 
 const PLAYER_PED_ID: u64 = 0x6471_F11F_F69D_8A77;
 const PLAYER_ID: u64 = 0xBE0F_39BF_DF49_C015;
@@ -87,6 +87,7 @@ pub struct GameNatives {
     visibility: Option<HudVisibility>,
     pause_flags: u64,
     subtitle_active: bool,
+    weapon: WeaponDebounce,
 }
 
 fn call(natives: Natives, hash: u64, args: &[u64]) -> Option<u64> {
@@ -137,6 +138,7 @@ impl GameNatives {
             ..Default::default()
         };
         if !player_ready {
+            self.weapon.reset();
             return s;
         }
         if !self.probed {
@@ -167,8 +169,10 @@ impl GameNatives {
             .unwrap_or([0, 0]);
         if ped == [0, 0] {
             s.player_ready = false;
+            self.weapon.reset();
             return s;
         }
+        s.ped = ped;
         let [a, b] = ped;
         s.dead_or_dying = truthy(call(n, IS_PED_DEAD_OR_DYING, &[a, b]));
         s.health = int(call(n, GET_ENTITY_HEALTH, &[a, b]));
@@ -183,16 +187,18 @@ impl GameNatives {
 
         let mut weapon = 0_u64;
         let out = std::ptr::from_mut(&mut weapon) as u64;
-        if truthy(call(n, GET_CURRENT_PED_WEAPON, &[a, b, out, 0, 0])) {
+        let read = truthy(call(n, GET_CURRENT_PED_WEAPON, &[a, b, out, 0, 0])).then(|| {
             // SAFETY: the native wrote through `out`; read it back after the call.
-            s.weapon_hash = unsafe { std::ptr::read_volatile(&raw const weapon) } as u32;
-        }
-        if s.weapon_hash != 0 {
-            let hash = u64::from(s.weapon_hash);
-            if let Some(kind) = call(n, GET_PED_AMMO_TYPE_FROM_WEAPON, &[a, b, hash]) {
-                s.ammo = int(call(n, GET_PED_AMMO_BY_TYPE, &[a, b, kind & 0xFFFF_FFFF]));
-            }
-        }
+            let hash = unsafe { std::ptr::read_volatile(&raw const weapon) } as u32;
+            let kind = (hash != 0)
+                .then(|| call(n, GET_PED_AMMO_TYPE_FROM_WEAPON, &[a, b, u64::from(hash)]))
+                .flatten();
+            let ammo = kind.map_or(0, |kind| {
+                int(call(n, GET_PED_AMMO_BY_TYPE, &[a, b, kind & 0xFFFF_FFFF]))
+            });
+            (hash, ammo)
+        });
+        (s.weapon_hash, s.ammo) = self.weapon.update(ped, read);
 
         let inventory = int(call(n, GET_INVENTORY_ID_FROM_PED, &[a, b]));
         if inventory != 0 && inventory != -1 {

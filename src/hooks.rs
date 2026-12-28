@@ -9,7 +9,7 @@
 //! is the title's own null-view path: no command is recorded, so no GPU state is left open.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use pengvin_mod::detours::{DetourDesc, HOOK_OK};
@@ -29,38 +29,80 @@ const HUD: u32 = 0x944F_A9D9;
 const MINIMAP: u32 = 0x3D88_F3F5;
 
 /// Without a script tick for this long, draw everything: hiding must never outlive the mod's gates.
-const STALE_MS: u64 = 500;
+/// Long enough to ride out spawn and asset-load hitches.
+const STALE_MS: u64 = 2000;
 
 type BuildFn = unsafe extern "win64" fn(usize, usize) -> usize;
 type DrawFn = unsafe extern "win64" fn(usize) -> usize;
 
-/// One title movie: the view it draws with, and whether the mod wants it hidden.
+const VIEW_SLOTS: usize = 8;
+const HASH_SLOTS: usize = 16;
+
+/// One title movie: the views it draws with, and whether the mod wants it hidden.
 struct Movie {
-    view: AtomicUsize,
+    views: [AtomicUsize; VIEW_SLOTS],
+    /// Ring index used once every slot is taken.
+    next: AtomicUsize,
     hide: AtomicBool,
 }
 
 impl Movie {
     const fn new() -> Self {
         Self {
-            view: AtomicUsize::new(0),
+            views: [const { AtomicUsize::new(0) }; VIEW_SLOTS],
+            next: AtomicUsize::new(0),
             hide: AtomicBool::new(false),
         }
     }
 
+    fn holds(&self, view: usize) -> bool {
+        self.views.iter().any(|v| v.load(Ordering::Acquire) == view)
+    }
+
     /// Records the view of a built item, dropping a stale match when a view is reused elsewhere.
     fn observe(&self, is_this_movie: bool, view: usize) {
-        if is_this_movie {
-            self.view.store(view, Ordering::Release);
-        } else if view != 0 && self.view.load(Ordering::Relaxed) == view {
-            self.view.store(0, Ordering::Release);
+        if view == 0 {
+            return;
+        }
+        if !is_this_movie {
+            for slot in &self.views {
+                let _ = slot.compare_exchange(view, 0, Ordering::Release, Ordering::Relaxed);
+            }
+        } else if !self.holds(view) {
+            let free = self
+                .views
+                .iter()
+                .position(|v| v.load(Ordering::Relaxed) == 0);
+            let slot =
+                free.unwrap_or_else(|| self.next.fetch_add(1, Ordering::Relaxed) % VIEW_SLOTS);
+            self.views[slot].store(view, Ordering::Release);
         }
     }
 
     fn hides(&self, view: usize) -> bool {
-        view != 0 && self.hide.load(Ordering::Relaxed) && self.view.load(Ordering::Acquire) == view
+        view != 0 && self.hide.load(Ordering::Relaxed) && self.holds(view)
+    }
+
+    fn seen(&self) -> bool {
+        self.views.iter().any(|v| v.load(Ordering::Relaxed) != 0)
     }
 }
+
+/// Adds a movie hash to the table once; full tables drop new ones. Lock-free for the UI thread.
+fn discover(table: &[AtomicU32; HASH_SLOTS], hash: u32) {
+    if hash == 0 || hash == HUD || hash == MINIMAP {
+        return;
+    }
+    for slot in table {
+        match slot.compare_exchange(0, hash, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return,
+            Err(held) if held == hash => return,
+            Err(_) => {}
+        }
+    }
+}
+
+static OTHER_MOVIES: [AtomicU32; HASH_SLOTS] = [const { AtomicU32::new(0) }; HASH_SLOTS];
 
 static HUD_MOVIE: Movie = Movie::new();
 static MINIMAP_MOVIE: Movie = Movie::new();
@@ -95,6 +137,7 @@ fn observe_item(element: usize, item: usize) -> Option<()> {
     let hash: u32 = read(host, name)?;
     HUD_MOVIE.observe(hash == HUD, view);
     MINIMAP_MOVIE.observe(hash == MINIMAP, view);
+    discover(&OTHER_MOVIES, hash);
     Some(())
 }
 
@@ -110,7 +153,9 @@ unsafe extern "win64" fn build_detour(element: usize, item: usize) -> usize {
 }
 
 unsafe extern "win64" fn draw_detour(item: usize) -> usize {
-    if HUD_MOVIE.hide.load(Ordering::Relaxed) || MINIMAP_MOVIE.hide.load(Ordering::Relaxed) {
+    if item != 0
+        && (HUD_MOVIE.hide.load(Ordering::Relaxed) || MINIMAP_MOVIE.hide.load(Ordering::Relaxed))
+    {
         // SAFETY: the title's own first access is a read of this same field.
         let view = unsafe { ((item + ITEM_VIEW) as *const usize).read() };
         if (HUD_MOVIE.hides(view) || MINIMAP_MOVIE.hides(view))
@@ -127,6 +172,8 @@ unsafe extern "win64" fn draw_detour(item: usize) -> usize {
 #[derive(Debug, Default)]
 pub struct DrawHooks {
     handles: Vec<u64>,
+    /// How many entries of `OTHER_MOVIES` have been logged.
+    logged: usize,
 }
 
 impl DrawHooks {
@@ -212,8 +259,19 @@ impl DrawHooks {
 
     /// Whether the title has drawn the `(hud, minimap)` movies since launch.
     pub fn seen(&self) -> (bool, bool) {
-        let seen = |m: &Movie| m.view.load(Ordering::Relaxed) != 0;
-        (seen(&HUD_MOVIE), seen(&MINIMAP_MOVIE))
+        (HUD_MOVIE.seen(), MINIMAP_MOVIE.seen())
+    }
+
+    /// Script tick: logs movies first seen since the last call.
+    pub fn log_discovered(&mut self, host: Host) {
+        while let Some(slot) = OTHER_MOVIES.get(self.logged) {
+            let hash = slot.load(Ordering::Relaxed);
+            if hash == 0 {
+                break;
+            }
+            host.log(LogLevel::Debug, &format!("ui movie seen: {hash:#010x}"));
+            self.logged += 1;
+        }
     }
 
     pub fn remove(&mut self, host: Host) {
@@ -253,10 +311,40 @@ mod tests {
     }
 
     #[test]
+    fn several_views_hide_together() {
+        let m = Movie::new();
+        m.hide.store(true, Ordering::Relaxed);
+        assert!(!m.seen());
+        m.observe(true, 0x1000);
+        m.observe(true, 0x2000);
+        m.observe(true, 0x1000);
+        assert!(m.seen() && m.hides(0x1000) && m.hides(0x2000));
+        m.observe(false, 0x1000);
+        assert!(!m.hides(0x1000) && m.hides(0x2000));
+        // The freed slot is filled before any live view is evicted.
+        for i in 0..VIEW_SLOTS - 1 {
+            m.observe(true, 0x3000 + i);
+        }
+        assert!(m.hides(0x2000));
+        m.observe(true, 0x9000);
+        assert!(m.hides(0x9000));
+    }
+
+    #[test]
+    fn other_movie_hashes_are_recorded_once() {
+        let table = [const { AtomicU32::new(0) }; HASH_SLOTS];
+        for hash in [HUD, 0, 5, 5, MINIMAP, 6] {
+            discover(&table, hash);
+        }
+        let held: Vec<u32> = table.iter().map(|s| s.load(Ordering::Relaxed)).collect();
+        assert_eq!(held[..3], [5, 6, 0]);
+    }
+
+    #[test]
     fn watchdog_expires() {
         assert!(fresh(1000, 1000));
-        assert!(fresh(1500, 1000));
-        assert!(!fresh(1501, 1000));
+        assert!(fresh(3000, 1000));
+        assert!(!fresh(3001, 1000));
         assert!(fresh(999, 1000));
     }
 }
