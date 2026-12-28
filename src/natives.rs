@@ -29,6 +29,10 @@ const SUPPRESS_HUD_METER_EFFECTS: u64 = 0xC153_EA3E_71DE_8BD8;
 const DISABLE_PENDING_ITEMS_THIS_FRAME: u64 = 0xAEB8_E37D_5C57_6D96;
 const SET_CONTROL_VALUE_NEXT_FRAME: u64 = 0x045C_4FA1_175D_A798;
 
+/// One BOOL arg (current script thread only). True while any scripted conversation is in state 5
+/// or later; `_ONGOING` is also true for conversations that are only queued.
+const IS_ANY_CONVERSATION_PLAYING: u64 = 0x6BB8_6CE0_A5EC_A795;
+
 /// `joaat("INPUT_REVEAL_HUD")`: the title's own D-Pad Down reveal of the HUD and radar.
 const INPUT_REVEAL_HUD: u64 = 0xCF8A_4ECA;
 
@@ -69,6 +73,10 @@ const ALL: &[(&str, u64)] = &[
         DISABLE_PENDING_ITEMS_THIS_FRAME,
     ),
     ("SET_CONTROL_VALUE_NEXT_FRAME", SET_CONTROL_VALUE_NEXT_FRAME),
+    (
+        "_IS_ANY_SCRIPTED_CONVERSATION_PLAYING",
+        IS_ANY_CONVERSATION_PLAYING,
+    ),
 ];
 
 #[derive(Default)]
@@ -78,6 +86,7 @@ pub struct GameNatives {
     revealing: bool,
     visibility: Option<HudVisibility>,
     pause_flags: u64,
+    subtitle_active: bool,
 }
 
 fn call(natives: Natives, hash: u64, args: &[u64]) -> Option<u64> {
@@ -141,6 +150,14 @@ impl GameNatives {
         }
         s.paused = flags != 0;
         s.cutscene = truthy(call(n, IS_CUTSCENE_PLAYING, &[]));
+        s.subtitle_active = truthy(call(n, IS_ANY_CONVERSATION_PLAYING, &[0]));
+        if s.subtitle_active != self.subtitle_active {
+            self.subtitle_active = s.subtitle_active;
+            host.log(
+                LogLevel::Debug,
+                &format!("subtitle active: {}", s.subtitle_active),
+            );
+        }
 
         // SAFETY: script thread; PLAYER_PED_ID takes no args and returns a two-cell handle.
         let ped = n

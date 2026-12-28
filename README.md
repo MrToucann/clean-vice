@@ -8,6 +8,8 @@ explore, and come back when they matter.
 - **Presets:** Immersive, Tactical, Cinema, and Custom.
 - **Tap to peek:** bring everything back for a few seconds.
 - **Mode toast:** a small label when you switch mode.
+- **Subtitles stay visible:** the HUD returns while story dialogue plays (**Keep subtitles
+  visible**, on by default).
 - **Safety yield:** pause, cutscenes, death (Wasted) and loading always restore the normal HUD.
 
 ## Controls
@@ -31,8 +33,12 @@ acts on it. Touchpad / View is normally the game's map button.
 | Cinema | hides | hides | 3.5 s | 35% | no weapon or money reveal |
 
 Also adjustable: mode, peek seconds, each reveal trigger, gamepad peek button, mode toast,
-and reset to defaults. Editing a preset value selects **Custom**. Changing mode, peek
-button or mode toast does not.
+subtitle protection, and reset to defaults. Editing a preset value selects **Custom**.
+Changing mode, peek button, mode toast or subtitle protection does not.
+
+**Keep subtitles visible** applies in Dynamic and Always Off. While a scripted conversation
+plays, and for 1.5 s after, the whole `hud` movie is drawn (meters and reticle too). The
+minimap stays hidden.
 
 In Dynamic mode, driving reveals the minimap; combat, damage, low health and wanted level
 reveal the HUD and minimap; weapon, ammo and money changes pulse the HUD.
@@ -57,8 +63,10 @@ cargo build --release   # target/release/libclean_vice.so
   `minimap` movies, the same way the title skips an item with no view. If the detours
   cannot be installed, the game draws normally.
 - A 500 ms watchdog draws everything again if the script tick stalls.
-- Meters and reticle share the `hud` movie, so they hide together. Prompts, subtitles or
-  objectives drawn in that movie go with them.
+- Meters, reticle and subtitles share the `hud` movie, so they hide and show together.
+  Prompts or objectives drawn in that movie go with them.
+- Dialogue is detected from the game's scripted conversations. Subtitles from any other
+  source are not detected; use Peek or turn off **Hide HUD & reticle** if you miss some.
 - To show the minimap on foot, the mod taps the title's own HUD reveal every 6 s, which
   may also show the HUD and current objective.
 

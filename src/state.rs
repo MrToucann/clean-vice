@@ -5,6 +5,8 @@ use pengvin_mod::input::{PAD_DPAD_DOWN, PAD_VIEW};
 pub const TAP_SECS: f64 = 0.35;
 pub const TOAST_SECS: f64 = 1.5;
 const TOAST_FADE_SECS: f64 = 0.6;
+/// Bridges the gap between dialogue lines so the HUD movie does not flicker.
+pub const SUBTITLE_LINGER_SECS: f64 = 1.5;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HudMode {
@@ -107,6 +109,8 @@ pub struct ConfigSnapshot {
     pub reveal_money: bool,
     pub gamepad_peek: GamepadPeek,
     pub mode_toast: bool,
+    /// Keep the `hud` movie drawn while dialogue plays. Not part of any preset.
+    pub keep_subtitles: bool,
 }
 
 impl Default for ConfigSnapshot {
@@ -127,6 +131,7 @@ impl Default for ConfigSnapshot {
             reveal_money: true,
             gamepad_peek: GamepadPeek::DpadDown,
             mode_toast: true,
+            keep_subtitles: true,
         }
     }
 }
@@ -142,6 +147,7 @@ impl ConfigSnapshot {
             preset,
             gamepad_peek: self.gamepad_peek,
             mode_toast: self.mode_toast,
+            keep_subtitles: self.keep_subtitles,
             ..Self::default()
         };
         match preset {
@@ -169,6 +175,7 @@ impl ConfigSnapshot {
             mode: now.mode,
             gamepad_peek: now.gamepad_peek,
             mode_toast: now.mode_toast,
+            keep_subtitles: now.keep_subtitles,
             ..*last
         } != now;
         if managed_edit {
@@ -198,6 +205,8 @@ pub struct GameSnapshot {
     pub aiming: bool,
     pub shooting: bool,
     pub in_combat: bool,
+    /// A scripted conversation is speaking, so subtitles may be on screen.
+    pub subtitle_active: bool,
 }
 
 impl GameSnapshot {
@@ -302,6 +311,7 @@ pub struct HudEngine {
     peek_remaining: f64,
     minimap_dwell: f64,
     hud_dwell: f64,
+    subtitle_linger: f64,
     prev: Option<GameSnapshot>,
     mode: Option<HudMode>,
     pub toast: ToastState,
@@ -340,6 +350,7 @@ impl HudEngine {
             // Forget history so loads and cutscenes do not pulse the HUD afterwards.
             self.prev = None;
             self.clear_dwell();
+            self.subtitle_linger = 0.0;
             self.reveal = false;
             return HudVisibility::VANILLA;
         }
@@ -353,6 +364,14 @@ impl HudEngine {
             self.clear_dwell();
         }
 
+        // Applies in Always Off too: that mode hides the HUD, not the story.
+        self.subtitle_linger = if game.subtitle_active {
+            SUBTITLE_LINGER_SECS
+        } else {
+            (self.subtitle_linger - dt).max(0.0)
+        };
+        let subtitles = cfg.keep_subtitles && self.subtitle_linger > 0.0;
+
         let forced = peeking || cfg.mode == HudMode::AlwaysOn;
         self.reveal =
             !game.in_vehicle && (forced || (cfg.hide_minimap && self.minimap_dwell > 0.0));
@@ -361,7 +380,7 @@ impl HudEngine {
         }
         HudVisibility {
             show_minimap: !cfg.hide_minimap || self.minimap_dwell > 0.0,
-            show_hud: !cfg.hide_hud || self.hud_dwell > 0.0,
+            show_hud: !cfg.hide_hud || self.hud_dwell > 0.0 || subtitles,
         }
     }
 
@@ -432,6 +451,47 @@ mod tests {
         for _ in 0..(secs / DT).round() as u32 {
             e.update(DT, cfg, game);
         }
+    }
+
+    fn talking() -> GameSnapshot {
+        GameSnapshot {
+            subtitle_active: true,
+            ..idle()
+        }
+    }
+
+    #[test]
+    fn subtitles_keep_hud_but_not_minimap() {
+        for mode in [HudMode::Dynamic, HudMode::AlwaysOff] {
+            let c = ConfigSnapshot {
+                mode,
+                ..Default::default()
+            };
+            assert_eq!(after(c, talking()), (false, true));
+        }
+    }
+
+    #[test]
+    fn subtitle_linger_bridges_lines_then_hides() {
+        let c = ConfigSnapshot::default();
+        let mut e = HudEngine::default();
+        e.update(DT, &c, &talking());
+        run(&mut e, &c, &idle(), SUBTITLE_LINGER_SECS - 0.3);
+        assert_eq!(flags(e.update(DT, &c, &idle())), (false, true));
+        run(&mut e, &c, &idle(), 0.5);
+        assert_eq!(flags(e.update(DT, &c, &idle())), (false, false));
+    }
+
+    #[test]
+    fn subtitle_protection_can_be_disabled_and_survives_presets() {
+        let last = ConfigSnapshot::default();
+        let c = ConfigSnapshot {
+            keep_subtitles: false,
+            ..last
+        };
+        assert_eq!(after(c, talking()), (false, false));
+        assert_eq!(ConfigSnapshot::reconcile(&last, c), c);
+        assert!(!c.with_preset(Preset::Cinema).keep_subtitles);
     }
 
     #[test]
