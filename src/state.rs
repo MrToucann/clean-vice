@@ -1,0 +1,750 @@
+//! Pure, deterministic HUD state machine. No host or native access.
+
+use pengvin_mod::input::{PAD_DPAD_DOWN, PAD_VIEW};
+
+pub const TAP_SECS: f64 = 0.35;
+pub const TOAST_SECS: f64 = 1.5;
+const TOAST_FADE_SECS: f64 = 0.6;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HudMode {
+    #[default]
+    Dynamic,
+    AlwaysOn,
+    AlwaysOff,
+}
+
+impl HudMode {
+    pub const fn from_index(i: u32) -> Self {
+        match i {
+            1 => Self::AlwaysOn,
+            2 => Self::AlwaysOff,
+            _ => Self::Dynamic,
+        }
+    }
+    pub const fn index(self) -> u32 {
+        self as u32
+    }
+    pub const fn next(self) -> Self {
+        Self::from_index((self as u32 + 1) % 3)
+    }
+    pub const fn toast_text(self) -> &'static str {
+        match self {
+            Self::Dynamic => "Clean Vice: Dynamic",
+            Self::AlwaysOn => "Clean Vice: Always On",
+            Self::AlwaysOff => "Clean Vice: Always Off",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Preset {
+    #[default]
+    Immersive,
+    Tactical,
+    Cinema,
+    Custom,
+}
+
+impl Preset {
+    pub const fn from_index(i: u32) -> Self {
+        match i {
+            0 => Self::Immersive,
+            1 => Self::Tactical,
+            2 => Self::Cinema,
+            _ => Self::Custom,
+        }
+    }
+    pub const fn index(self) -> u32 {
+        self as u32
+    }
+}
+
+/// Which pad button a short tap peeks with. A controller preference, not part of any preset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GamepadPeek {
+    #[default]
+    DpadDown,
+    View,
+    Off,
+}
+
+impl GamepadPeek {
+    pub const fn from_index(i: u32) -> Self {
+        match i {
+            1 => Self::View,
+            2 => Self::Off,
+            _ => Self::DpadDown,
+        }
+    }
+    pub const fn index(self) -> u32 {
+        self as u32
+    }
+    /// The button mask and its name; `None` when off.
+    pub const fn button(self) -> Option<(u32, &'static str)> {
+        match self {
+            Self::DpadDown => Some((PAD_DPAD_DOWN, "D-Pad Down")),
+            Self::View => Some((PAD_VIEW, "Touchpad / View")),
+            Self::Off => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ConfigSnapshot {
+    pub mode: HudMode,
+    pub preset: Preset,
+    pub peek_secs: f64,
+    pub dwell_secs: f64,
+    pub low_health_pct: i64,
+    pub hide_minimap: bool,
+    pub hide_hud: bool,
+    pub reveal_driving: bool,
+    pub reveal_combat: bool,
+    pub reveal_damage: bool,
+    pub reveal_wanted: bool,
+    pub reveal_weapon: bool,
+    pub reveal_money: bool,
+    pub gamepad_peek: GamepadPeek,
+    pub mode_toast: bool,
+}
+
+impl Default for ConfigSnapshot {
+    fn default() -> Self {
+        Self {
+            mode: HudMode::Dynamic,
+            preset: Preset::Immersive,
+            peek_secs: 5.0,
+            dwell_secs: 3.5,
+            low_health_pct: 35,
+            hide_minimap: true,
+            hide_hud: true,
+            reveal_driving: true,
+            reveal_combat: true,
+            reveal_damage: true,
+            reveal_wanted: true,
+            reveal_weapon: true,
+            reveal_money: true,
+            gamepad_peek: GamepadPeek::DpadDown,
+            mode_toast: true,
+        }
+    }
+}
+
+impl ConfigSnapshot {
+    /// Overwrites preset-controlled values; `Custom` changes none of them.
+    pub fn with_preset(self, preset: Preset) -> Self {
+        if preset == Preset::Custom {
+            return Self { preset, ..self };
+        }
+        let mut c = Self {
+            mode: self.mode,
+            preset,
+            gamepad_peek: self.gamepad_peek,
+            mode_toast: self.mode_toast,
+            ..Self::default()
+        };
+        match preset {
+            Preset::Tactical => {
+                c.hide_hud = false;
+                c.dwell_secs = 2.0;
+                c.low_health_pct = 45;
+            }
+            Preset::Cinema => {
+                c.reveal_weapon = false;
+                c.reveal_money = false;
+            }
+            Preset::Immersive | Preset::Custom => {}
+        }
+        c
+    }
+
+    /// Reconciles an edited config against the last one seen: picking a preset applies it,
+    /// editing a preset-controlled value selects `Custom`.
+    pub fn reconcile(last: &Self, now: Self) -> Self {
+        if now.preset != last.preset {
+            return now.with_preset(now.preset);
+        }
+        let managed_edit = Self {
+            mode: now.mode,
+            gamepad_peek: now.gamepad_peek,
+            mode_toast: now.mode_toast,
+            ..*last
+        } != now;
+        if managed_edit {
+            Self {
+                preset: Preset::Custom,
+                ..now
+            }
+        } else {
+            now
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GameSnapshot {
+    pub player_ready: bool,
+    pub paused: bool,
+    pub cutscene: bool,
+    pub dead_or_dying: bool,
+    pub health: i32,
+    pub max_health: i32,
+    pub money: Option<i64>,
+    pub wanted_level: i32,
+    pub weapon_hash: u32,
+    pub ammo: i32,
+    pub in_vehicle: bool,
+    pub aiming: bool,
+    pub shooting: bool,
+    pub in_combat: bool,
+}
+
+impl GameSnapshot {
+    pub const fn yields(&self) -> bool {
+        !self.player_ready || self.paused || self.cutscene || self.dead_or_dying
+    }
+    fn low_health(&self, pct: i64) -> bool {
+        self.max_health > 0 && i64::from(self.health) * 100 < i64::from(self.max_health) * pct
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HudVisibility {
+    pub show_minimap: bool,
+    /// The `hud` movie: meters and reticle together.
+    pub show_hud: bool,
+}
+
+impl HudVisibility {
+    pub const VANILLA: Self = Self {
+        show_minimap: true,
+        show_hud: true,
+    };
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ToastState {
+    pub mode: HudMode,
+    pub remaining: f64,
+}
+
+impl ToastState {
+    pub fn alpha(&self) -> f32 {
+        (self.remaining / TOAST_FADE_SECS).clamp(0.0, 1.0) as f32
+    }
+}
+
+/// Short-tap detector: fires on release when held for under [`TAP_SECS`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GamepadTap {
+    held: Option<f64>,
+}
+
+impl GamepadTap {
+    pub fn update(&mut self, down: bool, enabled: bool, dt: f64) -> bool {
+        if !enabled {
+            // A press that overlaps a disabled period never counts.
+            self.held = down.then_some(TAP_SECS);
+            return false;
+        }
+        match (down, self.held) {
+            (true, held) => {
+                self.held = Some(held.map_or(0.0, |t| t + dt));
+                false
+            }
+            (false, Some(t)) => {
+                self.held = None;
+                t < TAP_SECS
+            }
+            (false, None) => false,
+        }
+    }
+}
+
+/// Paces the synthetic taps that keep the title's own on-foot HUD reveal alive.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RevealPulse {
+    press: f64,
+    cooldown: f64,
+}
+
+/// How long one synthetic tap is held.
+const PULSE_SECS: f64 = 0.1;
+/// Shorter than the title's 8-10 s reveal, so a held reveal never lapses.
+const PULSE_PERIOD_SECS: f64 = 6.0;
+
+impl RevealPulse {
+    /// The player tapped the reveal button: the title is already revealing.
+    pub fn player_tapped(&mut self) {
+        self.press = 0.0;
+        self.cooldown = PULSE_PERIOD_SECS;
+    }
+
+    /// Returns `true` while the reveal input should be pressed.
+    pub fn update(&mut self, dt: f64, want: bool) -> bool {
+        self.cooldown = (self.cooldown - dt).max(0.0);
+        self.press = (self.press - dt).max(0.0);
+        if !want {
+            self.press = 0.0;
+        } else if self.cooldown <= 0.0 {
+            self.cooldown = PULSE_PERIOD_SECS;
+            self.press = PULSE_SECS;
+        }
+        self.press > 0.0
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct HudEngine {
+    now: f64,
+    last_tap: Option<f64>,
+    peek_remaining: f64,
+    minimap_dwell: f64,
+    hud_dwell: f64,
+    prev: Option<GameSnapshot>,
+    mode: Option<HudMode>,
+    pub toast: ToastState,
+    /// The minimap is wanted on foot, where the title hides it by default.
+    pub reveal: bool,
+}
+
+impl HudEngine {
+    /// Registers a Peek tap. Returns `true` for a double-tap (caller cycles the mode).
+    pub fn peek_tap(&mut self, cfg: &ConfigSnapshot) -> bool {
+        if self.last_tap.is_some_and(|t| self.now - t <= TAP_SECS) {
+            self.last_tap = None;
+            self.peek_remaining = 0.0;
+            return true;
+        }
+        self.last_tap = Some(self.now);
+        self.peek_remaining = cfg.peek_secs;
+        false
+    }
+
+    pub fn update(&mut self, dt: f64, cfg: &ConfigSnapshot, game: &GameSnapshot) -> HudVisibility {
+        self.now += dt;
+        self.toast.remaining = (self.toast.remaining - dt).max(0.0);
+        if self.mode.is_some_and(|m| m != cfg.mode) {
+            self.toast = ToastState {
+                mode: cfg.mode,
+                remaining: TOAST_SECS,
+            };
+        }
+        self.mode = Some(cfg.mode);
+
+        self.minimap_dwell = (self.minimap_dwell - dt).max(0.0);
+        self.hud_dwell = (self.hud_dwell - dt).max(0.0);
+
+        if game.yields() {
+            // Forget history so loads and cutscenes do not pulse the HUD afterwards.
+            self.prev = None;
+            self.clear_dwell();
+            self.reveal = false;
+            return HudVisibility::VANILLA;
+        }
+        let prev = self.prev.replace(*game);
+        let peeking = self.peek_remaining > 0.0;
+        self.peek_remaining = (self.peek_remaining - dt).max(0.0);
+
+        if cfg.mode == HudMode::Dynamic {
+            self.arm(cfg, game, prev.as_ref());
+        } else {
+            self.clear_dwell();
+        }
+
+        let forced = peeking || cfg.mode == HudMode::AlwaysOn;
+        self.reveal =
+            !game.in_vehicle && (forced || (cfg.hide_minimap && self.minimap_dwell > 0.0));
+        if forced {
+            return HudVisibility::VANILLA;
+        }
+        HudVisibility {
+            show_minimap: !cfg.hide_minimap || self.minimap_dwell > 0.0,
+            show_hud: !cfg.hide_hud || self.hud_dwell > 0.0,
+        }
+    }
+
+    fn clear_dwell(&mut self) {
+        self.minimap_dwell = 0.0;
+        self.hud_dwell = 0.0;
+    }
+
+    fn arm(&mut self, cfg: &ConfigSnapshot, game: &GameSnapshot, prev: Option<&GameSnapshot>) {
+        let mut minimap = cfg.reveal_driving && game.in_vehicle;
+        let mut hud = false;
+        if cfg.reveal_combat && (game.aiming || game.shooting || game.in_combat) {
+            hud = true;
+            minimap = true;
+        }
+        let hurt = cfg.reveal_damage
+            && (prev.is_some_and(|p| game.health < p.health)
+                || game.low_health(cfg.low_health_pct));
+        if hurt || (cfg.reveal_wanted && game.wanted_level > 0) {
+            hud = true;
+            minimap = true;
+        }
+        if let Some(p) = prev {
+            hud |= cfg.reveal_weapon && (p.weapon_hash != game.weapon_hash || p.ammo != game.ammo);
+            hud |=
+                cfg.reveal_money && matches!((p.money, game.money), (Some(a), Some(b)) if a != b);
+        }
+        if minimap {
+            self.minimap_dwell = cfg.dwell_secs;
+        }
+        if hud {
+            self.hud_dwell = cfg.dwell_secs;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DT: f64 = 0.1;
+
+    fn idle() -> GameSnapshot {
+        GameSnapshot {
+            player_ready: true,
+            health: 200,
+            max_health: 200,
+            money: Some(100),
+            weapon_hash: 1,
+            ammo: 30,
+            ..Default::default()
+        }
+    }
+
+    /// `(minimap, hud)` shown.
+    fn flags(v: HudVisibility) -> (bool, bool) {
+        (v.show_minimap, v.show_hud)
+    }
+
+    /// Settles one idle frame, then applies `game`.
+    fn after(cfg: ConfigSnapshot, game: GameSnapshot) -> (bool, bool) {
+        let mut e = HudEngine::default();
+        e.update(DT, &cfg, &idle());
+        flags(e.update(DT, &cfg, &game))
+    }
+
+    fn run(e: &mut HudEngine, cfg: &ConfigSnapshot, game: &GameSnapshot, secs: f64) {
+        for _ in 0..(secs / DT).round() as u32 {
+            e.update(DT, cfg, game);
+        }
+    }
+
+    #[test]
+    fn presets() {
+        let base = ConfigSnapshot::default();
+        assert_eq!(base.with_preset(Preset::Immersive), base);
+        let t = base.with_preset(Preset::Tactical);
+        assert_eq!(
+            (t.hide_minimap, t.hide_hud, t.dwell_secs, t.low_health_pct),
+            (true, false, 2.0, 45)
+        );
+        assert_eq!(after(t, idle()), (false, true));
+        let c = base.with_preset(Preset::Cinema);
+        let paid = GameSnapshot {
+            money: Some(5),
+            ammo: 2,
+            ..idle()
+        };
+        assert_eq!(after(c, paid), (false, false));
+    }
+
+    #[test]
+    fn gamepad_peek_choices_survive_presets() {
+        let buttons = [0, 1, 2].map(|i| GamepadPeek::from_index(i).button().map(|b| b.0));
+        assert_eq!(buttons, [Some(PAD_DPAD_DOWN), Some(PAD_VIEW), None]);
+        let last = ConfigSnapshot::default();
+        for choice in [GamepadPeek::DpadDown, GamepadPeek::View, GamepadPeek::Off] {
+            assert_eq!(GamepadPeek::from_index(choice.index()), choice);
+            let c = ConfigSnapshot {
+                gamepad_peek: choice,
+                ..last
+            };
+            assert_eq!(ConfigSnapshot::reconcile(&last, c), c);
+            assert_eq!(c.with_preset(Preset::Tactical).gamepad_peek, choice);
+        }
+    }
+
+    #[test]
+    fn reconcile_applies_preset_and_marks_custom() {
+        let last = ConfigSnapshot::default();
+        let picked = ConfigSnapshot {
+            preset: Preset::Tactical,
+            ..last
+        };
+        assert_eq!(
+            ConfigSnapshot::reconcile(&last, picked),
+            last.with_preset(Preset::Tactical)
+        );
+        let edited = ConfigSnapshot {
+            dwell_secs: 1.0,
+            ..last
+        };
+        assert_eq!(
+            ConfigSnapshot::reconcile(&last, edited).preset,
+            Preset::Custom
+        );
+        let unmanaged = ConfigSnapshot {
+            mode: HudMode::AlwaysOn,
+            mode_toast: false,
+            ..last
+        };
+        assert_eq!(ConfigSnapshot::reconcile(&last, unmanaged), unmanaged);
+    }
+
+    #[test]
+    fn context_split() {
+        let c = ConfigSnapshot::default();
+        assert_eq!(after(c, idle()), (false, false));
+        let g =|f: fn(&mut GameSnapshot)| {
+            let mut s = idle();
+            f(&mut s);
+            after(c, s)
+        };
+        assert_eq!(g(|s| s.in_vehicle = true), (true, false));
+        assert_eq!(g(|s| s.aiming = true), (true, true));
+        assert_eq!(g(|s| s.shooting = true), (true, true));
+        assert_eq!(g(|s| s.in_combat = true), (true, true));
+        assert_eq!(g(|s| s.health = 150), (true, true));
+        assert_eq!(g(|s| s.wanted_level = 1), (true, true));
+        assert_eq!(g(|s| s.weapon_hash = 2), (false, true));
+        assert_eq!(g(|s| s.ammo = 29), (false, true));
+        assert_eq!(g(|s| s.money = Some(101)), (false, true));
+        assert_eq!(g(|s| s.money = None), (false, false));
+    }
+
+    #[test]
+    fn aiming_reveals_minimap_and_dwells() {
+        let c = ConfigSnapshot::default();
+        let aim = GameSnapshot {
+            aiming: true,
+            ..idle()
+        };
+        let mut e = HudEngine::default();
+        e.update(DT, &c, &idle());
+        assert!(e.update(DT, &c, &aim).show_minimap);
+        run(&mut e, &c, &idle(), c.dwell_secs - 0.5);
+        assert!(e.update(DT, &c, &idle()).show_minimap);
+        run(&mut e, &c, &idle(), 1.0);
+        assert!(!e.update(DT, &c, &idle()).show_minimap);
+
+        let off = ConfigSnapshot {
+            reveal_combat: false,
+            ..c
+        };
+        assert_eq!(after(off, aim), (false, false));
+    }
+
+    #[test]
+    fn low_health_persists() {
+        let c = ConfigSnapshot::default();
+        let low = GameSnapshot {
+            health: 40,
+            ..idle()
+        };
+        let mut e = HudEngine::default();
+        run(&mut e, &c, &low, 20.0);
+        assert_eq!(flags(e.update(DT, &c, &low)), (true, true));
+    }
+
+    #[test]
+    fn dwell_counts_down() {
+        let c = ConfigSnapshot::default();
+        let drive = GameSnapshot {
+            in_vehicle: true,
+            ..idle()
+        };
+        let mut e = HudEngine::default();
+        e.update(DT, &c, &drive);
+        run(&mut e, &c, &idle(), 3.3);
+        assert!(e.update(DT, &c, &idle()).show_minimap);
+        run(&mut e, &c, &idle(), 0.3);
+        assert!(!e.update(DT, &c, &idle()).show_minimap);
+    }
+
+    #[test]
+    fn peek_overrides_and_expires() {
+        let c = ConfigSnapshot {
+            mode: HudMode::AlwaysOff,
+            ..Default::default()
+        };
+        let mut e = HudEngine::default();
+        assert!(!e.peek_tap(&c));
+        assert_eq!(e.update(DT, &c, &idle()), HudVisibility::VANILLA);
+        run(&mut e, &c, &idle(), 5.2);
+        assert_eq!(flags(e.update(DT, &c, &idle())), (false, false));
+    }
+
+    #[test]
+    fn double_tap_cycles_and_toasts() {
+        let mut c = ConfigSnapshot::default();
+        let mut e = HudEngine::default();
+        e.update(DT, &c, &idle());
+        assert!(!e.peek_tap(&c));
+        run(&mut e, &c, &idle(), 0.2);
+        assert!(e.peek_tap(&c));
+        c.mode = c.mode.next();
+        e.update(DT, &c, &idle());
+        assert_eq!((e.toast.mode, e.toast.alpha()), (HudMode::AlwaysOn, 1.0));
+        run(&mut e, &c, &idle(), 1.6);
+        assert_eq!(e.toast.alpha(), 0.0);
+        // Slow taps do not cycle.
+        assert!(!e.peek_tap(&c));
+        run(&mut e, &c, &idle(), 0.5);
+        assert!(!e.peek_tap(&c));
+        assert_eq!(HudMode::AlwaysOff.next(), HudMode::Dynamic);
+    }
+
+    #[test]
+    fn gamepad_short_tap_only() {
+        let mut t = GamepadTap::default();
+        assert!(!t.update(true, true, DT));
+        assert!(t.update(false, true, DT));
+        for _ in 0..6 {
+            assert!(!t.update(true, true, DT));
+        }
+        assert!(!t.update(false, true, DT));
+        // Pressed while disabled, released once enabled.
+        assert!(!t.update(true, false, DT));
+        assert!(!t.update(true, true, DT));
+        assert!(!t.update(false, true, DT));
+    }
+
+    #[test]
+    fn safety_yield() {
+        let c = ConfigSnapshot {
+            mode: HudMode::AlwaysOff,
+            ..Default::default()
+        };
+        for f in [
+            (|s| s.player_ready = false) as fn(&mut GameSnapshot),
+            |s| s.paused = true,
+            |s| s.cutscene = true,
+            |s| s.dead_or_dying = true,
+        ] {
+            let mut s = idle();
+            f(&mut s);
+            assert_eq!(after(c, s), (true, true));
+        }
+    }
+
+    #[test]
+    fn no_pulse_after_yield() {
+        let c = ConfigSnapshot::default();
+        let mut e = HudEngine::default();
+        e.update(DT, &c, &idle());
+        e.update(
+            DT,
+            &c,
+            &GameSnapshot {
+                cutscene: true,
+                ..idle()
+            },
+        );
+        let changed = GameSnapshot {
+            money: Some(9),
+            health: 150,
+            ..idle()
+        };
+        assert_eq!(flags(e.update(DT, &c, &changed)), (false, false));
+    }
+
+    #[test]
+    fn always_modes_and_disabled_layers() {
+        let on = ConfigSnapshot {
+            mode: HudMode::AlwaysOn,
+            ..Default::default()
+        };
+        assert_eq!(after(on, idle()), (true, true));
+        let off = ConfigSnapshot {
+            mode: HudMode::AlwaysOff,
+            ..Default::default()
+        };
+        let busy = GameSnapshot {
+            in_combat: true,
+            in_vehicle: true,
+            ..idle()
+        };
+        assert_eq!(after(off, busy), (false, false));
+        let keep_map = ConfigSnapshot {
+            hide_minimap: false,
+            ..off
+        };
+        assert_eq!(after(keep_map, idle()), (true, false));
+    }
+
+    fn on_foot() -> GameSnapshot {
+        GameSnapshot {
+            player_ready: true,
+            health: 100,
+            max_health: 100,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn reveal_is_wanted_only_on_foot_with_a_reason() {
+        let mut e = HudEngine::default();
+        let mut cfg = ConfigSnapshot::default();
+        e.update(0.1, &cfg, &on_foot());
+        assert!(!e.reveal, "calm");
+        let aiming = GameSnapshot {
+            aiming: true,
+            ..on_foot()
+        };
+        e.update(0.1, &cfg, &aiming);
+        assert!(e.reveal, "aiming");
+        e.update(
+            0.1,
+            &cfg,
+            &GameSnapshot {
+                in_vehicle: true,
+                ..aiming
+            },
+        );
+        assert!(!e.reveal, "the title shows it in vehicles");
+        cfg.mode = HudMode::AlwaysOn;
+        e.update(0.1, &cfg, &on_foot());
+        assert!(e.reveal, "always on");
+        e.update(
+            0.1,
+            &cfg,
+            &GameSnapshot {
+                paused: true,
+                ..on_foot()
+            },
+        );
+        assert!(!e.reveal, "paused");
+        cfg.mode = HudMode::AlwaysOff;
+        e.update(0.1, &cfg, &aiming);
+        assert!(!e.reveal, "always off");
+        e.peek_tap(&cfg);
+        e.update(0.1, &cfg, &on_foot());
+        assert!(e.reveal, "peek");
+    }
+
+    #[test]
+    fn reveal_pulses_then_waits_out_the_period() {
+        let mut p = RevealPulse::default();
+        assert!(!p.update(0.05, false));
+        assert!(p.update(0.05, true));
+        assert!(p.update(0.05, true));
+        assert!(!p.update(0.06, true));
+        assert!(!p.update(5.0, true));
+        assert!(p.update(1.0, true));
+        assert!(!p.update(0.01, false));
+    }
+
+    #[test]
+    fn player_tap_delays_the_synthetic_one() {
+        let mut p = RevealPulse::default();
+        p.player_tapped();
+        assert!(!p.update(0.1, true));
+        assert!(!p.update(5.0, true));
+        assert!(p.update(1.0, true));
+    }
+}
