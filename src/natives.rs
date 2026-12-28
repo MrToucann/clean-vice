@@ -9,7 +9,6 @@ use crate::hooks::DrawHooks;
 use crate::state::{GameSnapshot, HudVisibility, WeaponDebounce};
 
 const PLAYER_PED_ID: u64 = 0x6471_F11F_F69D_8A77;
-const PLAYER_ID: u64 = 0xBE0F_39BF_DF49_C015;
 const IS_PLAYER_FREE_AIMING: u64 = 0xB41E_3162_6C90_6982;
 const GET_PLAYER_WANTED_LEVEL: u64 = 0xF674_0262_543A_CD06;
 const GET_ENTITY_HEALTH: u64 = 0x158C_3F08_7DC9_7878;
@@ -36,13 +35,16 @@ const IS_ANY_CONVERSATION_PLAYING: u64 = 0x6BB8_6CE0_A5EC_A795;
 /// `joaat("INPUT_REVEAL_HUD")`: the title's own D-Pad Down reveal of the HUD and radar.
 const INPUT_REVEAL_HUD: u64 = 0xCF8A_4ECA;
 
+/// `IS_PLAYER_FREE_AIMING` reads one byte, a player index where only 0 (the local player)
+/// resolves. `PLAYER_ID` returns a pointer in this build, so its result must not be passed here.
+const LOCAL_PLAYER_INDEX: u64 = 0;
+
 const CURRENCY_CASH: u64 = 0x7C40_7083;
 const PATHSET_WALLET: u64 = 0x96F2_DE61;
 const PATHSET_BANK: u64 = 0x545A_A73A;
 
 const ALL: &[(&str, u64)] = &[
     ("PLAYER_PED_ID", PLAYER_PED_ID),
-    ("PLAYER_ID", PLAYER_ID),
     ("IS_PLAYER_FREE_AIMING", IS_PLAYER_FREE_AIMING),
     ("GET_PLAYER_WANTED_LEVEL", GET_PLAYER_WANTED_LEVEL),
     ("GET_ENTITY_HEALTH", GET_ENTITY_HEALTH),
@@ -182,8 +184,7 @@ impl GameNatives {
         s.shooting = truthy(call(n, IS_PED_SHOOTING, &[a, b]));
         // A null target handle means "in combat with anyone".
         s.in_combat = truthy(call(n, IS_PED_IN_COMBAT, &[a, b, 0, 0]));
-        s.aiming =
-            call(n, PLAYER_ID, &[]).is_some_and(|id| truthy(call(n, IS_PLAYER_FREE_AIMING, &[id])));
+        s.aiming = truthy(call(n, IS_PLAYER_FREE_AIMING, &[LOCAL_PLAYER_INDEX]));
 
         let mut weapon = 0_u64;
         let out = std::ptr::from_mut(&mut weapon) as u64;
@@ -257,5 +258,16 @@ impl GameNatives {
         if hide_hud {
             call_void(n, DISABLE_PENDING_ITEMS_THIS_FRAME, &[]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn free_aim_asks_for_the_local_player_index() {
+        assert_eq!(LOCAL_PLAYER_INDEX as u8, 0);
+        assert!(ALL.iter().all(|(name, _)| *name != "PLAYER_ID"));
     }
 }
