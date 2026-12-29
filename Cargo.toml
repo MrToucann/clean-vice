@@ -4,15 +4,21 @@ version = "1.0.3"
 edition = "2024"
 license = "MIT"
 publish = false
+rust-version = "1.88"
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-pengvin-mod = { path = "/var/home/mr.toucann/PengVIn/crates/pengvin-mod" }
+pengvin-mod = { path = "sdk/pengvin-mod" }
 
 [profile.release]
 strip = true
 lto = "thin"
 
 [workspace]
+
+[profile.quick]
+inherits = "release"
+lto = "off"
+incremental = true

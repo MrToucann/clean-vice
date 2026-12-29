@@ -4,3 +4,4 @@ author = "mr.toucann"
 description = "Minimalist dynamic HUD: hides the HUD and minimap while you explore, and brings them back when they matter."
 library = "libclean_vice.so"
 abi = "1.6"
+enabled = false

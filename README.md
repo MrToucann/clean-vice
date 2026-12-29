@@ -59,11 +59,12 @@ Requires PengVIn with mod ABI `1.6` and title build `1.0.2.1`.
 2. Enable **Clean Vice** in PengVIn Launcher -> Mods (new mods start disabled).
 
 ## Build from source
-`Cargo.toml` points at a local PengVIn checkout: set the `pengvin-mod` path to yours, then
+The `pengvin-mod` crate is vendored in `sdk/pengvin-mod` (MIT), so no PengVIn checkout is
+needed:
 
 ```sh
-cargo test
-cargo build --release   # target/release/libclean_vice.so
+cargo test --release --locked
+cargo build --release --locked   # target/release/libclean_vice.so
 ```
 
 ## Technical notes and limits

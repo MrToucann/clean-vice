@@ -8,12 +8,17 @@
 //! `ITEM_BUILD` tells us which view is the `hud` or `minimap` movie. Skipping `ITEM_DRAW` for one
 //! is the title's own null-view path: no command is recorded, so no GPU state is left open.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use pengvin_mod::detours::{DetourDesc, HOOK_OK};
 use pengvin_mod::{Host, LogLevel};
+
+/// PE timestamp and image size of title 1.0.2.1.
+const TITLE_TIMESTAMP: u32 = 0x6AF7_83D4;
+const TITLE_IMAGE_SIZE: u32 = 0x0B06_D000;
 
 const ITEM_BUILD_RVA: usize = 0x542_F330;
 const ITEM_BUILD_BYTES: [u8; 10] = [0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x41, 0x78];
@@ -146,23 +151,32 @@ unsafe extern "win64" fn build_detour(element: usize, item: usize) -> usize {
     let result = unsafe {
         std::mem::transmute::<usize, BuildFn>(BUILD_ORIGINAL.load(Ordering::Acquire))(element, item)
     };
-    if item != 0 {
-        let _ = observe_item(element, item);
-    }
+    // The original already ran; a panic in our bookkeeping must not unwind into the title.
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if item != 0 {
+            let _ = observe_item(element, item);
+        }
+    }));
     result
 }
 
 unsafe extern "win64" fn draw_detour(item: usize) -> usize {
-    if item != 0
-        && (HUD_MOVIE.hide.load(Ordering::Relaxed) || MINIMAP_MOVIE.hide.load(Ordering::Relaxed))
-    {
+    // A panic here means "do not skip": the original below still draws the item.
+    let skip = catch_unwind(AssertUnwindSafe(|| {
+        if item == 0
+            || !(HUD_MOVIE.hide.load(Ordering::Relaxed)
+                || MINIMAP_MOVIE.hide.load(Ordering::Relaxed))
+        {
+            return false;
+        }
         // SAFETY: the title's own first access is a read of this same field.
         let view = unsafe { ((item + ITEM_VIEW) as *const usize).read() };
-        if (HUD_MOVIE.hides(view) || MINIMAP_MOVIE.hides(view))
+        (HUD_MOVIE.hides(view) || MINIMAP_MOVIE.hides(view))
             && fresh(now_ms(), LAST_TICK_MS.load(Ordering::Relaxed))
-        {
-            return 0;
-        }
+    }))
+    .unwrap_or(false);
+    if skip {
+        return 0;
     }
     // SAFETY: as in `build_detour`.
     unsafe { std::mem::transmute::<usize, DrawFn>(DRAW_ORIGINAL.load(Ordering::Acquire))(item) }
@@ -181,6 +195,15 @@ impl DrawHooks {
         let _ = HOST.set(host);
         let _ = CLOCK.set(Instant::now());
         let mut hooks = Self::default();
+        // The RVAs and layouts above are only valid for this exact title build.
+        if host.title_timestamp() != TITLE_TIMESTAMP || host.title_image_size() != TITLE_IMAGE_SIZE
+        {
+            host.log(
+                LogLevel::Warn,
+                "unsupported title build; HUD and minimap hiding unavailable",
+            );
+            return hooks;
+        }
         let ok = hooks.link(
             host,
             "ui item build",
