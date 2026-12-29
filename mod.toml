@@ -1,5 +1,5 @@
 name = "Toucan HUD"
-version = "1.0.4"
+version = "1.0.5"
 author = "mr.toucann"
 description = "Minimalist dynamic HUD: hides the HUD and minimap while you explore, and brings them back when they matter."
 library = "libclean_vice.so"

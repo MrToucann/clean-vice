@@ -19,16 +19,19 @@ explore, and come back when they matter.
 ## Controls
 | Action | Keyboard | Controller |
 |---|---|---|
-| Peek | tap `H` | tap the peek button (under 0.35 s) |
-| Cycle mode: Dynamic / Always On / Always Off | double-tap `H`, or `Ctrl+H` | double-tap the peek button |
+| Peek, or extend a peek | tap `H` | tap the peek button on its own (under 0.35 s) |
+| Cycle mode: Dynamic / Always On / Always Off | double-tap `H`, or `Ctrl+H` | none; use Mod Settings |
 
 The controller peek button is **D-Pad Down** (default), **Touchpad / View** (DualSense
-touchpad click, Xbox View), or **Off**. The mod only watches the button, so the game still
-acts on it. Touchpad / View is normally the game's map button.
+touchpad click, Xbox View), or **Off**. Controller taps never change the mode, and a press
+combined with another button or a trigger is ignored. The mod only watches the button, so the
+title still acts on it. Touchpad / View is normally the title's map button. Both keyboard
+actions can be rebound.
 
 ## Settings
 `Pause -> Settings -> PengVIn -> Mods -> Toucan HUD`, saved to
-`.pengvin/config/clean-vice.toml`.
+`.pengvin/config/toucan-hud.toml` for a fresh catalog install in a `toucan-hud/` folder, or
+`.pengvin/config/clean-vice.toml` for an existing `clean-vice/` install.
 
 | Preset | Minimap | HUD & reticle | Linger | Low health | Notes |
 |---|---|---|---|---|---|
@@ -73,14 +76,15 @@ cargo build --release --locked   # target/release/libclean_vice.so
 ## Technical notes and limits
 - Hiding is per Scaleform movie: two detours on the UI draw list skip the `hud` and
   `minimap` movies, the same way the title skips an item with no view. If the detours
-  cannot be installed, the game draws normally.
+  cannot be installed, the title draws normally and the mod hides nothing and sends no input.
 - A 2 s watchdog draws everything again if the script tick stalls.
 - Meters, reticle and subtitles share the `hud` movie, so they hide and show together.
   Prompts or objectives drawn in that movie go with them.
 - Dialogue is detected from the game's scripted conversations. Subtitles from any other
   source are not detected; use Peek or turn off **Hide HUD & reticle** if you miss some.
-- To show the minimap on foot, the mod taps the title's own HUD reveal every 6 s, which
-  may also show the HUD and current objective.
+- To show the minimap on foot, the mod pulses the title's own HUD reveal
+  (`INPUT_REVEAL_HUD`) every 6 s for as long as the minimap is wanted, including all the time
+  in **Always On**. This may also show the HUD and current objective.
 
 ## License
 MIT, see [LICENSE](LICENSE).

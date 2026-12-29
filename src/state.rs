@@ -1,6 +1,6 @@
 //! Pure, deterministic HUD state machine. No host or native access.
 
-use pengvin_mod::input::{PAD_DPAD_DOWN, PAD_VIEW};
+use pengvin_mod::input::{PAD_DPAD_DOWN, PAD_VIEW, Pad};
 
 pub const TAP_SECS: f64 = 0.35;
 /// Longest release-to-release gap that still counts as a double-tap.
@@ -289,6 +289,24 @@ impl ToastState {
     }
 }
 
+/// A trigger pulled at least this far counts as part of a chord.
+const TRIGGER_CHORD: f32 = 0.5;
+
+/// `true` when `mask` is the only button held and neither trigger is pulled.
+pub fn pad_solo_button(pad: &Pad, mask: u32) -> bool {
+    pad.buttons == mask && pad.left_trigger < TRIGGER_CHORD && pad.right_trigger < TRIGGER_CHORD
+}
+
+/// `(down, chorded)` for the peek button across all pads. A chorded press must disable
+/// [`GamepadTap`], so that neither joining nor leaving a chord reads as a tap.
+pub fn peek_input(pads: impl IntoIterator<Item = Pad>, mask: u32) -> (bool, bool) {
+    pads.into_iter()
+        .filter(|p| p.buttons & mask != 0)
+        .fold((false, false), |(_, chorded), p| {
+            (true, chorded || !pad_solo_button(&p, mask))
+        })
+}
+
 /// Short-tap detector: fires on release when held for under [`TAP_SECS`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GamepadTap {
@@ -367,7 +385,10 @@ pub struct HudEngine {
 impl HudEngine {
     /// Registers a Peek tap. Returns `true` for a double-tap (caller cycles the mode).
     pub fn peek_tap(&mut self, cfg: &ConfigSnapshot) -> bool {
-        if self.last_tap.is_some_and(|t| self.now - t <= DOUBLE_TAP_SECS) {
+        if self
+            .last_tap
+            .is_some_and(|t| self.now - t <= DOUBLE_TAP_SECS)
+        {
             self.last_tap = None;
             self.peek_remaining = 0.0;
             return true;
@@ -375,6 +396,12 @@ impl HudEngine {
         self.last_tap = Some(self.now);
         self.peek_remaining = cfg.peek_secs;
         false
+    }
+
+    /// Starts or extends a peek without counting towards a double-tap. For the controller,
+    /// whose button the title also uses, so it must never change the saved mode.
+    pub fn peek_only(&mut self, cfg: &ConfigSnapshot) {
+        self.peek_remaining = cfg.peek_secs;
     }
 
     pub fn update(&mut self, dt: f64, cfg: &ConfigSnapshot, game: &GameSnapshot) -> HudVisibility {
@@ -474,6 +501,7 @@ impl HudEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pengvin_mod::input::{PAD_LEFT_SHOULDER, PAD_RIGHT_THUMB};
 
     const DT: f64 = 0.1;
 
@@ -614,7 +642,7 @@ mod tests {
     fn context_split() {
         let c = ConfigSnapshot::default();
         assert_eq!(after(c, idle()), (false, false));
-        let g =|f: fn(&mut GameSnapshot)| {
+        let g = |f: fn(&mut GameSnapshot)| {
             let mut s = idle();
             f(&mut s);
             after(c, s)
@@ -830,6 +858,69 @@ mod tests {
         assert!(!t.update(true, false, DT));
         assert!(!t.update(true, true, DT));
         assert!(!t.update(false, true, DT));
+    }
+
+    #[test]
+    fn peek_only_extends_and_never_cycles() {
+        let c = ConfigSnapshot {
+            mode: HudMode::AlwaysOff,
+            ..Default::default()
+        };
+        let mut e = HudEngine::default();
+        e.peek_only(&c);
+        run(&mut e, &c, &idle(), 0.1);
+        e.peek_only(&c);
+        // Still peeking past the first tap's expiry.
+        run(&mut e, &c, &idle(), c.peek_secs - 0.1);
+        assert_eq!(e.update(DT, &c, &idle()), HudVisibility::VANILLA);
+        // Controller taps do not arm the keyboard double-tap.
+        e.peek_only(&c);
+        assert!(!e.peek_tap(&c));
+    }
+
+    fn pad(buttons: u32) -> Pad {
+        Pad {
+            buttons,
+            ..Default::default()
+        }
+    }
+
+    fn chords() -> [Pad; 4] {
+        [
+            pad(PAD_LEFT_SHOULDER | PAD_DPAD_DOWN),
+            pad(PAD_RIGHT_THUMB | PAD_DPAD_DOWN),
+            Pad {
+                left_trigger: 1.0,
+                ..pad(PAD_DPAD_DOWN)
+            },
+            Pad {
+                right_trigger: 0.5,
+                ..pad(PAD_DPAD_DOWN)
+            },
+        ]
+    }
+
+    /// Feeds one pad per tick to a fresh detector; `true` if any tick was a tap.
+    fn taps(frames: &[Pad]) -> bool {
+        let mut t = GamepadTap::default();
+        frames.iter().fold(false, |tapped, p| {
+            let (down, chorded) = peek_input([*p], PAD_DPAD_DOWN);
+            t.update(down, !chorded, DT) || tapped
+        })
+    }
+
+    #[test]
+    fn chords_never_tap() {
+        let solo = pad(PAD_DPAD_DOWN);
+        assert!(pad_solo_button(&solo, PAD_DPAD_DOWN));
+        assert!(taps(&[solo, pad(0)]));
+        for chord in chords() {
+            assert!(!pad_solo_button(&chord, PAD_DPAD_DOWN));
+            assert!(!taps(&[chord, pad(0)]));
+            // Neither joining nor leaving a chord is a release.
+            assert!(!taps(&[solo, chord, pad(0)]));
+            assert!(!taps(&[chord, solo, pad(0)]));
+        }
     }
 
     #[test]

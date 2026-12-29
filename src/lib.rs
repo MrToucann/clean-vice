@@ -17,7 +17,9 @@ use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
 use config::{ConfigIds, Requests};
 use hooks::DrawHooks;
 use natives::GameNatives;
-use state::{ConfigSnapshot, GamepadTap, HudEngine, HudMode, HudVisibility, RevealPulse};
+use state::{
+    ConfigSnapshot, GamepadTap, HudEngine, HudMode, HudVisibility, RevealPulse, peek_input,
+};
 
 #[derive(Default)]
 struct Runtime {
@@ -90,35 +92,37 @@ impl NativeMod for CleanViceMod {
         };
         let game = rt.natives.snapshot(host, player_ready);
 
-        let mut taps = self.requests.peek_taps.swap(0, Ordering::Relaxed);
+        let taps = self.requests.peek_taps.swap(0, Ordering::Relaxed);
         if taps > 0 {
             host.log(LogLevel::Debug, &format!("peek tap: keyboard x{taps}"));
         }
-        let held = |mask: u32| {
-            (0..4).any(|slot| {
-                host.input()
-                    .pad_state(slot)
-                    .is_some_and(|p| p.buttons & mask != 0)
-            })
-        };
+        let pads: [_; 4] = std::array::from_fn(|slot| host.input().pad_state(slot as u32));
+        let pads = pads.into_iter().flatten();
         // D-Pad Down is the title's own HUD reveal, whichever button peeks.
-        if held(PAD_DPAD_DOWN) {
+        if pads.clone().any(|p| p.buttons & PAD_DPAD_DOWN != 0) {
             rt.pulse.player_tapped();
-        }
-        let button = cfg.gamepad_peek.button();
-        let pad_down = button.is_some_and(|(mask, _)| held(mask));
-        let pad_enabled = button.is_some() && game.player_ready && !game.paused;
-        if rt.pad.update(pad_down, pad_enabled, dt)
-            && let Some((_, name)) = button
-        {
-            host.log(LogLevel::Debug, &format!("peek tap: gamepad {name}"));
-            taps += 1;
         }
 
         let mut cycles = self.requests.cycles.swap(0, Ordering::Relaxed);
         for _ in 0..taps {
             cycles += u32::from(rt.engine.peek_tap(&cfg));
         }
+
+        // The controller only peeks: the title uses these buttons too, so it never cycles.
+        let button = cfg.gamepad_peek.button();
+        let (pad_down, chorded) = button.map_or((false, false), |(mask, _)| peek_input(pads, mask));
+        let pad_enabled = button.is_some()
+            && !chorded
+            && game.player_ready
+            && !game.paused
+            && host.input().window_focused();
+        if rt.pad.update(pad_down, pad_enabled, dt)
+            && let Some((_, name)) = button
+        {
+            host.log(LogLevel::Debug, &format!("peek tap: gamepad {name}"));
+            rt.engine.peek_only(&cfg);
+        }
+
         for _ in 0..cycles % 3 {
             cfg.mode = cfg.mode.next();
         }
@@ -133,11 +137,18 @@ impl NativeMod for CleanViceMod {
         rt.last_config = Some(cfg);
 
         let visibility = rt.engine.update(dt, &cfg, &game);
-        // Companion mods must not follow a hide that never happens.
-        export::set_hud_hidden(rt.hooks.active() && !visibility.show_hud);
+        // Without the draw detours nothing can be hidden, so leave the title alone and do not
+        // let companion mods follow a hide that never happens.
+        let hooked = rt.hooks.active();
+        let effective = if hooked {
+            visibility
+        } else {
+            HudVisibility::VANILLA
+        };
+        export::set_hud_hidden(!effective.show_hud);
         rt.hooks.log_discovered(host);
-        let press = rt.pulse.update(dt, rt.engine.reveal);
-        rt.natives.apply(host, &rt.hooks, visibility, press);
+        let press = rt.pulse.update(dt, hooked && rt.engine.reveal);
+        rt.natives.apply(host, &rt.hooks, effective, press);
 
         let alpha = if cfg.mode_toast {
             rt.engine.toast.alpha()
