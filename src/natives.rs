@@ -2,8 +2,11 @@
 //! `vise_game.hpp` and, where the header is silent, the handler disassembly.
 //! A ped handle is two cells.
 
+use std::mem::offset_of;
+
 use pengvin_mod::hooks::Natives;
-use pengvin_mod::{Host, LogLevel};
+use pengvin_mod::phone::{PhoneApi, PhoneState};
+use pengvin_mod::{Host, HostApi, LogLevel};
 
 use crate::hooks::DrawHooks;
 use crate::state::{GameSnapshot, HudVisibility, WeaponDebounce};
@@ -39,8 +42,10 @@ const INPUT_REVEAL_HUD: u64 = 0xCF8A_4ECA;
 /// resolves. `PLAYER_ID` returns a pointer in this build, so its result must not be passed here.
 const LOCAL_PLAYER_INDEX: u64 = 0;
 
-/// `MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE`: `(Ped) -> BOOL`.
-const IS_PED_MOBILE_PHONE_ACTIVE: u64 = 0x7030_AF24_5D52_AA90;
+/// `MOBILE::_GET_MOBILE_PHONE_STATE_FOR_PED`: `(Ped) -> int`, -1 while the phone is closed. The
+/// handler also answers -1 without a phone object or a running phone task.
+const GET_MOBILE_PHONE_STATE_FOR_PED: u64 = 0xA056_7FFC_02A3_0D36;
+const PHONE_CLOSED: i32 = -1;
 
 const CURRENCY_CASH: u64 = 0x7C40_7083;
 const PATHSET_WALLET: u64 = 0x96F2_DE61;
@@ -82,7 +87,10 @@ const ALL: &[(&str, u64)] = &[
         "_IS_ANY_SCRIPTED_CONVERSATION_PLAYING",
         IS_ANY_CONVERSATION_PLAYING,
     ),
-    ("_IS_PED_MOBILE_PHONE_ACTIVE", IS_PED_MOBILE_PHONE_ACTIVE),
+    (
+        "_GET_MOBILE_PHONE_STATE_FOR_PED",
+        GET_MOBILE_PHONE_STATE_FOR_PED,
+    ),
 ];
 
 #[derive(Default)]
@@ -94,6 +102,8 @@ pub struct GameNatives {
     pause_flags: u64,
     subtitle_active: bool,
     phone_active: bool,
+    /// Last raw native state and host phone state, for the log.
+    phone_raw: Option<(Option<i32>, u32, u32)>,
     weapon: WeaponDebounce,
 }
 
@@ -114,6 +124,27 @@ fn call_void(natives: Natives, hash: u64, args: &[u64]) {
 
 fn truthy(value: Option<u64>) -> bool {
     value.is_some_and(|v| v & 0xFF != 0)
+}
+
+/// The host's own view of the phone: home-screen flags and the open mod app. ABI 1.7 and later,
+/// which `HostApi::size` alone tells.
+fn host_phone(host: Host) -> (u32, u32) {
+    if !has_phone_table(host.raw().size as usize) {
+        return (0, 0);
+    }
+    let state = host.phone().state();
+    (state.flags, state.open)
+}
+
+fn has_phone_table(size: usize) -> bool {
+    size >= offset_of!(HostApi, phone) + size_of::<PhoneApi>()
+}
+
+/// A missing native (`None`) counts as closed, never as state 0.
+fn phone_open(state: Option<i32>, flags: u32, app: u32) -> bool {
+    state.is_some_and(|s| s != PHONE_CLOSED)
+        || flags & (PhoneState::HOME | PhoneState::FREE) != 0
+        || app != 0
 }
 
 fn int(value: Option<u64>) -> i32 {
@@ -182,13 +213,19 @@ impl GameNatives {
         s.ped = ped;
         let [a, b] = ped;
         s.dead_or_dying = truthy(call(n, IS_PED_DEAD_OR_DYING, &[a, b]));
-        s.phone_active = truthy(call(n, IS_PED_MOBILE_PHONE_ACTIVE, &[a, b]));
-        if s.phone_active != self.phone_active {
-            self.phone_active = s.phone_active;
+        let state = call(n, GET_MOBILE_PHONE_STATE_FOR_PED, &[a, b]).map(|v| int(Some(v)));
+        let (flags, app) = host_phone(host);
+        if self.phone_raw != Some((state, flags, app)) {
+            self.phone_raw = Some((state, flags, app));
             host.log(
                 LogLevel::Debug,
-                &format!("phone active: {}", s.phone_active),
+                &format!("phone state: title={state:?} host flags={flags:#x} app={app}"),
             );
+        }
+        s.phone_active = phone_open(state, flags, app);
+        if s.phone_active != self.phone_active {
+            self.phone_active = s.phone_active;
+            host.log(LogLevel::Info, &format!("phone active: {}", s.phone_active));
         }
         s.health = int(call(n, GET_ENTITY_HEALTH, &[a, b]));
         s.max_health = int(call(n, GET_ENTITY_MAX_HEALTH, &[a, b]));
@@ -282,5 +319,24 @@ mod tests {
     fn free_aim_asks_for_the_local_player_index() {
         assert_eq!(LOCAL_PLAYER_INDEX as u8, 0);
         assert!(ALL.iter().all(|(name, _)| *name != "PLAYER_ID"));
+    }
+
+    #[test]
+    fn phone_is_closed_only_without_any_open_signal() {
+        assert!(!phone_open(Some(PHONE_CLOSED), 0, 0));
+        assert!(!phone_open(None, 0, 0));
+        assert!(!phone_open(Some(PHONE_CLOSED), PhoneState::LANDSCAPE, 0));
+        assert!(phone_open(Some(0), 0, 0));
+        assert!(phone_open(Some(5), 0, 0));
+        assert!(phone_open(None, PhoneState::HOME, 0));
+        assert!(phone_open(None, PhoneState::FREE, 0));
+        assert!(phone_open(Some(PHONE_CLOSED), 0, 1));
+    }
+
+    #[test]
+    fn older_hosts_have_no_phone_table() {
+        let end = offset_of!(HostApi, phone) + size_of::<PhoneApi>();
+        assert!(has_phone_table(end));
+        assert!(!has_phone_table(end - 1));
     }
 }

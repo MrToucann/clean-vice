@@ -83,7 +83,7 @@ cargo build --release --locked   # target/release/libclean_vice.so
 - A 2 s watchdog draws everything again if the script tick stalls.
 - Meters, reticle and subtitles share the `hud` movie, so they hide and show together.
   Prompts or objectives drawn in that movie go with them.
-- Dialogue is detected from the game's scripted conversations. Subtitles from any other
+- Dialogue is detected from the title's scripted conversations. Subtitles from any other
   source are not detected; use Peek or turn off **Hide HUD & reticle** if you miss some.
 - To show the minimap on foot, the mod pulses the title's own HUD reveal
   (`INPUT_REVEAL_HUD`) every 6 s for as long as the minimap is wanted, including all the time

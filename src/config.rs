@@ -179,7 +179,7 @@ pub fn register(host: Host, requests: &Requests) -> Result<ConfigIds, String> {
         .register_choice(
             "gamepad_peek",
             "Gamepad peek button",
-            "Short tap peeks, double tap cycles the mode. The game still sees the button.",
+            "Short solo tap peeks (chords ignored). The title still sees the button.",
             &["D-Pad Down", "Touchpad / View", "Off"],
             d.gamepad_peek.index(),
             None,
