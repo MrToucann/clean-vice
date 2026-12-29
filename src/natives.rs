@@ -39,6 +39,9 @@ const INPUT_REVEAL_HUD: u64 = 0xCF8A_4ECA;
 /// resolves. `PLAYER_ID` returns a pointer in this build, so its result must not be passed here.
 const LOCAL_PLAYER_INDEX: u64 = 0;
 
+/// `MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE`: `(Ped) -> BOOL`.
+const IS_PED_MOBILE_PHONE_ACTIVE: u64 = 0x7030_AF24_5D52_AA90;
+
 const CURRENCY_CASH: u64 = 0x7C40_7083;
 const PATHSET_WALLET: u64 = 0x96F2_DE61;
 const PATHSET_BANK: u64 = 0x545A_A73A;
@@ -79,6 +82,7 @@ const ALL: &[(&str, u64)] = &[
         "_IS_ANY_SCRIPTED_CONVERSATION_PLAYING",
         IS_ANY_CONVERSATION_PLAYING,
     ),
+    ("_IS_PED_MOBILE_PHONE_ACTIVE", IS_PED_MOBILE_PHONE_ACTIVE),
 ];
 
 #[derive(Default)]
@@ -89,6 +93,7 @@ pub struct GameNatives {
     visibility: Option<HudVisibility>,
     pause_flags: u64,
     subtitle_active: bool,
+    phone_active: bool,
     weapon: WeaponDebounce,
 }
 
@@ -177,6 +182,14 @@ impl GameNatives {
         s.ped = ped;
         let [a, b] = ped;
         s.dead_or_dying = truthy(call(n, IS_PED_DEAD_OR_DYING, &[a, b]));
+        s.phone_active = truthy(call(n, IS_PED_MOBILE_PHONE_ACTIVE, &[a, b]));
+        if s.phone_active != self.phone_active {
+            self.phone_active = s.phone_active;
+            host.log(
+                LogLevel::Debug,
+                &format!("phone active: {}", s.phone_active),
+            );
+        }
         s.health = int(call(n, GET_ENTITY_HEALTH, &[a, b]));
         s.max_health = int(call(n, GET_ENTITY_MAX_HEALTH, &[a, b]));
         s.wanted_level = int(call(n, GET_PLAYER_WANTED_LEVEL, &[a, b]));

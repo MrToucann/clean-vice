@@ -28,6 +28,9 @@ combined with another button or a trigger is ignored. The mod only watches the b
 title still acts on it. Touchpad / View is normally the title's map button. Both keyboard
 actions can be rebound.
 
+Keyboard and controller binds are automatically ignored while in menus, the phone, cutscenes,
+or when another mod menu has input focus.
+
 ## Settings
 `Pause -> Settings -> PengVIn -> Mods -> Toucan HUD`, saved to
 `.pengvin/config/toucan-hud.toml` for a fresh catalog install in a `toucan-hud/` folder, or

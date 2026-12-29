@@ -92,18 +92,26 @@ impl NativeMod for CleanViceMod {
         };
         let game = rt.natives.snapshot(host, player_ready);
 
-        let taps = self.requests.peek_taps.swap(0, Ordering::Relaxed);
+        // No bind acts in menus, the phone, cutscenes or under another mod's input focus.
+        let binds_ok =
+            game.binds_allowed(host.input().window_focused(), host.input_ext().focus_held());
+
+        // Always drained, so a tap made while blocked cannot fire later.
+        let mut taps = self.requests.peek_taps.swap(0, Ordering::Relaxed);
+        let mut cycles = self.requests.cycles.swap(0, Ordering::Relaxed);
+        if !binds_ok {
+            (taps, cycles) = (0, 0);
+        }
         if taps > 0 {
             host.log(LogLevel::Debug, &format!("peek tap: keyboard x{taps}"));
         }
         let pads: [_; 4] = std::array::from_fn(|slot| host.input().pad_state(slot as u32));
         let pads = pads.into_iter().flatten();
         // D-Pad Down is the title's own HUD reveal, whichever button peeks.
-        if pads.clone().any(|p| p.buttons & PAD_DPAD_DOWN != 0) {
+        if binds_ok && pads.clone().any(|p| p.buttons & PAD_DPAD_DOWN != 0) {
             rt.pulse.player_tapped();
         }
 
-        let mut cycles = self.requests.cycles.swap(0, Ordering::Relaxed);
         for _ in 0..taps {
             cycles += u32::from(rt.engine.peek_tap(&cfg));
         }
@@ -111,11 +119,7 @@ impl NativeMod for CleanViceMod {
         // The controller only peeks: the title uses these buttons too, so it never cycles.
         let button = cfg.gamepad_peek.button();
         let (pad_down, chorded) = button.map_or((false, false), |(mask, _)| peek_input(pads, mask));
-        let pad_enabled = button.is_some()
-            && !chorded
-            && game.player_ready
-            && !game.paused
-            && host.input().window_focused();
+        let pad_enabled = button.is_some() && !chorded && binds_ok;
         if rt.pad.update(pad_down, pad_enabled, dt)
             && let Some((_, name)) = button
         {

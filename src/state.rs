@@ -202,6 +202,8 @@ pub struct GameSnapshot {
     pub paused: bool,
     pub cutscene: bool,
     pub dead_or_dying: bool,
+    /// The in-title phone is out.
+    pub phone_active: bool,
     pub health: i32,
     pub max_health: i32,
     pub money: Option<i64>,
@@ -257,6 +259,11 @@ impl WeaponDebounce {
 impl GameSnapshot {
     pub const fn yields(&self) -> bool {
         !self.player_ready || self.paused || self.cutscene || self.dead_or_dying
+    }
+    /// Whether this mod's keyboard and controller binds act. `focus_held` is true while
+    /// another mod holds exclusive input focus.
+    pub const fn binds_allowed(&self, window_focused: bool, focus_held: bool) -> bool {
+        !self.yields() && !self.phone_active && window_focused && !focus_held
     }
     fn low_health(&self, pct: i64) -> bool {
         self.max_health > 0 && i64::from(self.health) * 100 < i64::from(self.max_health) * pct
@@ -515,6 +522,25 @@ mod tests {
             ammo: 30,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn binds_work_only_in_active_play() {
+        assert!(idle().binds_allowed(true, false));
+        let blocked: [fn(&mut GameSnapshot); 5] = [
+            |g| g.player_ready = false,
+            |g| g.paused = true,
+            |g| g.cutscene = true,
+            |g| g.dead_or_dying = true,
+            |g| g.phone_active = true,
+        ];
+        for (i, block) in blocked.iter().enumerate() {
+            let mut game = idle();
+            block(&mut game);
+            assert!(!game.binds_allowed(true, false), "case {i}");
+        }
+        assert!(!idle().binds_allowed(false, false));
+        assert!(!idle().binds_allowed(true, true));
     }
 
     /// `(minimap, hud)` shown.
