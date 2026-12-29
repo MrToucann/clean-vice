@@ -43,8 +43,9 @@ or when another mod menu has input focus.
 | Cinema | hides | hides | 3.5 s | 35% | no weapon or money reveal |
 
 Also adjustable: mode, peek seconds, each reveal trigger, gamepad peek button, mode toast,
-subtitle protection, peek-only minimap, and reset to defaults. Editing a preset value selects **Custom**.
-Changing mode, peek button, mode toast, subtitle protection or peek-only minimap does not.
+subtitle protection, peek-only minimap, **Show incoming calls** (on by default: shows the HUD while
+a call rings), and reset to defaults. Editing a preset value selects **Custom**.
+Changing mode, peek button, mode toast, subtitle protection, peek-only minimap or incoming calls does not.
 
 **Reveal when wanted** off also stops police chases from waking the minimap through combat or
 damage (the HUD still reacts). **Reveal when driving** still shows it in vehicles.

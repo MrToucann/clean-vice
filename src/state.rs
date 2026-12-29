@@ -115,6 +115,8 @@ pub struct ConfigSnapshot {
     pub keep_subtitles: bool,
     /// Only Peek, Always On and the safety yield show the minimap. Not part of any preset.
     pub minimap_peek_only: bool,
+    /// Keep the `hud` movie drawn while a call rings. Not part of any preset.
+    pub show_incoming_calls: bool,
 }
 
 impl Default for ConfigSnapshot {
@@ -137,6 +139,7 @@ impl Default for ConfigSnapshot {
             mode_toast: true,
             keep_subtitles: true,
             minimap_peek_only: false,
+            show_incoming_calls: true,
         }
     }
 }
@@ -154,6 +157,7 @@ impl ConfigSnapshot {
             mode_toast: self.mode_toast,
             keep_subtitles: self.keep_subtitles,
             minimap_peek_only: self.minimap_peek_only,
+            show_incoming_calls: self.show_incoming_calls,
             ..Self::default()
         };
         match preset {
@@ -183,6 +187,7 @@ impl ConfigSnapshot {
             mode_toast: now.mode_toast,
             keep_subtitles: now.keep_subtitles,
             minimap_peek_only: now.minimap_peek_only,
+            show_incoming_calls: now.show_incoming_calls,
             ..*last
         } != now;
         if managed_edit {
@@ -204,6 +209,8 @@ pub struct GameSnapshot {
     pub dead_or_dying: bool,
     /// The in-title phone is out.
     pub phone_active: bool,
+    /// A list menu or a blocking UIApp is open, where the pad drives the title's choices.
+    pub controls_blocked: bool,
     pub health: i32,
     pub max_health: i32,
     pub money: Option<i64>,
@@ -216,6 +223,8 @@ pub struct GameSnapshot {
     pub in_combat: bool,
     /// A scripted conversation is speaking, so subtitles may be on screen.
     pub subtitle_active: bool,
+    /// A call is ringing, so the caller banner may be on screen.
+    pub incoming_call: bool,
     /// The player's ped handle; changes on a character switch.
     pub ped: [u64; 2],
 }
@@ -263,7 +272,11 @@ impl GameSnapshot {
     /// Whether this mod's keyboard and controller binds act. `focus_held` is true while
     /// another mod holds exclusive input focus.
     pub const fn binds_allowed(&self, window_focused: bool, focus_held: bool) -> bool {
-        !self.yields() && !self.phone_active && window_focused && !focus_held
+        !self.yields()
+            && !self.phone_active
+            && !self.controls_blocked
+            && window_focused
+            && !focus_held
     }
     fn low_health(&self, pct: i64) -> bool {
         self.max_health > 0 && i64::from(self.health) * 100 < i64::from(self.max_health) * pct
@@ -455,6 +468,8 @@ impl HudEngine {
         };
         let subtitles = cfg.keep_subtitles && self.subtitle_linger > 0.0;
 
+        let call = cfg.show_incoming_calls && game.incoming_call;
+
         let forced = peeking || cfg.mode == HudMode::AlwaysOn;
         self.reveal =
             !game.in_vehicle && (forced || (cfg.hide_minimap && self.minimap_dwell > 0.0));
@@ -463,7 +478,7 @@ impl HudEngine {
         }
         HudVisibility {
             show_minimap: !cfg.hide_minimap || self.minimap_dwell > 0.0,
-            show_hud: !cfg.hide_hud || self.hud_dwell > 0.0 || subtitles,
+            show_hud: !cfg.hide_hud || self.hud_dwell > 0.0 || subtitles || call,
         }
     }
 
@@ -527,12 +542,13 @@ mod tests {
     #[test]
     fn binds_work_only_in_active_play() {
         assert!(idle().binds_allowed(true, false));
-        let blocked: [fn(&mut GameSnapshot); 5] = [
+        let blocked: [fn(&mut GameSnapshot); 6] = [
             |g| g.player_ready = false,
             |g| g.paused = true,
             |g| g.cutscene = true,
             |g| g.dead_or_dying = true,
             |g| g.phone_active = true,
+            |g| g.controls_blocked = true,
         ];
         for (i, block) in blocked.iter().enumerate() {
             let mut game = idle();
@@ -600,6 +616,36 @@ mod tests {
         assert_eq!(after(c, talking()), (false, false));
         assert_eq!(ConfigSnapshot::reconcile(&last, c), c);
         assert!(!c.with_preset(Preset::Cinema).keep_subtitles);
+    }
+
+    fn ringing() -> GameSnapshot {
+        GameSnapshot {
+            incoming_call: true,
+            ..idle()
+        }
+    }
+
+    #[test]
+    fn incoming_call_reveals_hud_but_not_minimap() {
+        for mode in [HudMode::Dynamic, HudMode::AlwaysOff] {
+            let c = ConfigSnapshot {
+                mode,
+                ..Default::default()
+            };
+            assert_eq!(after(c, ringing()), (false, true));
+        }
+    }
+
+    #[test]
+    fn incoming_call_reveal_can_be_disabled_and_survives_presets() {
+        let last = ConfigSnapshot::default();
+        let c = ConfigSnapshot {
+            show_incoming_calls: false,
+            ..last
+        };
+        assert_eq!(after(c, ringing()), (false, false));
+        assert_eq!(ConfigSnapshot::reconcile(&last, c), c);
+        assert!(!c.with_preset(Preset::Cinema).show_incoming_calls);
     }
 
     #[test]

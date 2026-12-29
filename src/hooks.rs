@@ -127,7 +127,12 @@ const fn fresh(now: u64, last_tick: u64) -> bool {
     now.saturating_sub(last_tick) <= STALE_MS
 }
 
-fn read<T: Copy>(host: &Host, addr: usize) -> Option<T> {
+/// Whether this is the one title build the RVAs and layouts are valid for.
+pub(crate) fn supported_build(host: &Host) -> bool {
+    host.title_timestamp() == TITLE_TIMESTAMP && host.title_image_size() == TITLE_IMAGE_SIZE
+}
+
+pub(crate) fn read<T: Copy>(host: &Host, addr: usize) -> Option<T> {
     // SAFETY: guarded copy; only used for plain integers.
     (addr >= 0x1_0000)
         .then(|| unsafe { host.memory().read_val::<T>(addr) })
@@ -196,8 +201,7 @@ impl DrawHooks {
         let _ = CLOCK.set(Instant::now());
         let mut hooks = Self::default();
         // The RVAs and layouts above are only valid for this exact title build.
-        if host.title_timestamp() != TITLE_TIMESTAMP || host.title_image_size() != TITLE_IMAGE_SIZE
-        {
+        if !supported_build(&host) {
             host.log(
                 LogLevel::Warn,
                 "unsupported title build; HUD and minimap hiding unavailable",

@@ -10,6 +10,7 @@ use pengvin_mod::{Host, HostApi, LogLevel};
 
 use crate::hooks::DrawHooks;
 use crate::state::{GameSnapshot, HudVisibility, WeaponDebounce};
+use crate::ui_state::UiState;
 
 const PLAYER_PED_ID: u64 = 0x6471_F11F_F69D_8A77;
 const IS_PLAYER_FREE_AIMING: u64 = 0xB41E_3162_6C90_6982;
@@ -102,6 +103,8 @@ pub struct GameNatives {
     pause_flags: u64,
     subtitle_active: bool,
     phone_active: bool,
+    controls_blocked: bool,
+    ui: UiState,
     /// Last raw native state and host phone state, for the log.
     phone_raw: Option<(Option<i32>, u32, u32)>,
     weapon: WeaponDebounce,
@@ -223,9 +226,33 @@ impl GameNatives {
             );
         }
         s.phone_active = phone_open(state, flags, app);
+        // State 15 is a ringing call, as opposed to the player browsing the phone.
+        s.incoming_call = state == Some(15);
         if s.phone_active != self.phone_active {
             self.phone_active = s.phone_active;
             host.log(LogLevel::Info, &format!("phone active: {}", s.phone_active));
+        }
+        let ui = UiState::read(&host);
+        if ui.list_handle != self.ui.list_handle {
+            host.log(
+                LogLevel::Debug,
+                &format!("list menu: handle={}", ui.list_handle),
+            );
+        }
+        if ui.blocking_uiapp != self.ui.blocking_uiapp {
+            let app = ui
+                .blocking_uiapp
+                .map_or_else(|| "none".into(), |hash| format!("{hash:#010x}"));
+            host.log(LogLevel::Debug, &format!("blocking uiapp: {app}"));
+        }
+        self.ui = ui;
+        s.controls_blocked = ui.blocks_controls();
+        if s.controls_blocked != self.controls_blocked {
+            self.controls_blocked = s.controls_blocked;
+            host.log(
+                LogLevel::Debug,
+                &format!("controls blocked: {}", s.controls_blocked),
+            );
         }
         s.health = int(call(n, GET_ENTITY_HEALTH, &[a, b]));
         s.max_health = int(call(n, GET_ENTITY_MAX_HEALTH, &[a, b]));

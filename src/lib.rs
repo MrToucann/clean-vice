@@ -6,6 +6,7 @@ mod hooks;
 mod natives;
 mod overlay;
 mod state;
+mod ui_state;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
