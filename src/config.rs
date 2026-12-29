@@ -214,7 +214,7 @@ pub fn register(host: Host, requests: &Requests) -> Result<ConfigIds, String> {
         .on_trigger(on_peek, user)
         .ok_or_else(|| fail("clean_vice_peek"))?;
     actions
-        .action("clean_vice_cycle_mode", "Cycle Clean Vice Mode")
+        .action("clean_vice_cycle_mode", "Cycle Toucan HUD Mode")
         .description("Dynamic, Always On, Always Off.")
         .default_key(KeyChord::new(VK_H, MOD_CTRL))
         .on_trigger(on_cycle, user)

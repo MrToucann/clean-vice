@@ -34,9 +34,9 @@ impl HudMode {
     }
     pub const fn toast_text(self) -> &'static str {
         match self {
-            Self::Dynamic => "Clean Vice: Dynamic",
-            Self::AlwaysOn => "Clean Vice: Always On",
-            Self::AlwaysOff => "Clean Vice: Always Off",
+            Self::Dynamic => "Toucan HUD: Dynamic",
+            Self::AlwaysOn => "Toucan HUD: Always On",
+            Self::AlwaysOff => "Toucan HUD: Always Off",
         }
     }
 }

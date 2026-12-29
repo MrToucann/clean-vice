@@ -1,4 +1,7 @@
-# Clean Vice
+# Toucan HUD
+
+*Formerly Clean Vice: a drop-in upgrade that keeps the `clean-vice/` folder and
+`.pengvin/config/clean-vice.toml` settings compatible.*
 
 A dynamic minimalist HUD for PengVIn: the HUD and minimap stay out of the way while you
 explore, and come back when they matter.
@@ -24,7 +27,7 @@ touchpad click, Xbox View), or **Off**. The mod only watches the button, so the 
 acts on it. Touchpad / View is normally the game's map button.
 
 ## Settings
-`Pause -> Settings -> PengVIn -> Mods -> Clean Vice`, saved to
+`Pause -> Settings -> PengVIn -> Mods -> Toucan HUD`, saved to
 `.pengvin/config/clean-vice.toml`.
 
 | Preset | Minimap | HUD & reticle | Linger | Low health | Notes |
@@ -56,7 +59,7 @@ Requires PengVIn with mod ABI `1.6` and title build `1.0.2.1`.
 
 1. Put `mod.toml`, `icon.svg` and `libclean_vice.so` in a `clean-vice` folder inside your
    PengVIn mods folder.
-2. Enable **Clean Vice** in PengVIn Launcher -> Mods (new mods start disabled).
+2. Enable **Toucan HUD** in PengVIn Launcher -> Mods (new mods start disabled).
 
 ## Build from source
 The `pengvin-mod` crate is vendored in `sdk/pengvin-mod` (MIT), so no PengVIn checkout is
